@@ -25,14 +25,14 @@ impl Ws2812 {
     fn latch(&mut self) {
         let bytes: Vec<u8> = self
             .cur_bits
-            .chunks_exact(8)
+            .as_chunks::<8>().0.iter()
             .map(|bits| {
                 bits.iter()
                     .enumerate()
                     .fold(0u8, |acc, (i, &b)| acc | ((b & 1) << (7 - i)))
             })
             .collect();
-        for (i, grb) in bytes.chunks_exact(3).enumerate() {
+        for (i, grb) in bytes.as_chunks::<3>().0.iter().enumerate() {
             if i < self.leds.len() {
                 self.leds[i] = [grb[1], grb[0], grb[2]]; // GRB -> RGB
             }
@@ -61,9 +61,7 @@ impl Peripheral for Ws2812 {
     }
 
     fn reset(&mut self, _sim_time_ns: u64, _actions: &mut Vec<PeripheralAction>) {
-        for led in &mut self.leds {
-            *led = [0, 0, 0];
-        }
+        self.leds.fill([0, 0, 0]);
         self.cur_bits.clear();
     }
 

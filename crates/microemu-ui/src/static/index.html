@@ -12,6 +12,7 @@
     --text: #e6edf3;
     --muted: #8b949e;
     --accent: #ff7a1a;
+    --ok: #3fb950;
   }
   * { box-sizing: border-box; }
   body {
@@ -21,13 +22,16 @@
   header {
     display: flex; align-items: center; justify-content: space-between;
     padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--border);
+    flex-wrap: wrap; gap: 8px;
   }
   header h1 { margin: 0; font-size: 16px; }
-  .badge { font-size: 12px; padding: 3px 8px; border-radius: 999px; background: #263042; color: #b7c8e0; margin-left: 8px; }
+  .badge { font-size: 12px; padding: 3px 8px; border-radius: 999px; background: #263042; color: #b7c8e0; margin-left: 6px; font-variant-numeric: tabular-nums; }
+  .badge.live { background: #173322; color: var(--ok); }
+  .badge.busy { background: #422814; color: var(--accent); }
   main { display: grid; grid-template-columns: auto 1fr; gap: 18px; padding: 18px; align-items: start; }
   .stage {
     background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 16px;
-    display: flex; flex-direction: column; align-items: center; gap: 12px;
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
   }
   .bezel {
     position: relative; background: #07090d; padding: 12px; border-radius: 16px;
@@ -40,6 +44,15 @@
     display: block; max-width: 480px; max-height: 620px; image-rendering: pixelated;
     cursor: crosshair; user-select: none; background: #111;
   }
+  .timing-hud {
+    width: 100%; display: flex; flex-direction: column; gap: 6px;
+    background: #0d1118; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+    font-size: 12px; font-variant-numeric: tabular-nums;
+  }
+  .timing-row { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; color: var(--muted); }
+  .timing-row strong { color: var(--text); }
+  .progress-wrap { width: 100%; height: 6px; background: #1d2533; border-radius: 999px; overflow: hidden; display: none; }
+  .progress-bar { height: 100%; width: 0%; background: var(--accent); transition: width 60ms linear; }
   .controls { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
   .card {
     background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px;
@@ -72,6 +85,8 @@
     <strong id="board-name">microemu</strong>
     <span class="badge" id="chip-badge">ESP32-S3</span>
     <span class="badge" id="sim-time">0.000 s</span>
+    <span class="badge" id="speed-ratio">0.00x RT</span>
+    <span class="badge" id="ws-badge">CONNECTING</span>
   </div>
   <div class="row" style="margin:0">
     <button onclick="resetChip(false)">Hard Reset</button>
@@ -84,6 +99,16 @@
       <img id="screen" alt="Device Display" draggable="false" />
     </div>
     <div class="kv" id="display-meta">No display</div>
+    <div class="timing-hud" id="timing-hud" style="display:none">
+      <div class="timing-row">
+        <span>FPS: <strong id="hud-fps">0.0</strong></span>
+        <span>Refresh: <strong id="hud-latency">0.0 ms</strong></span>
+        <span>Status: <strong id="hud-status">IDLE</strong></span>
+      </div>
+      <div class="progress-wrap" id="epd-progress-wrap">
+        <div class="progress-bar" id="epd-progress-bar"></div>
+      </div>
+    </div>
     <div class="row" id="button-bar"></div>
   </section>
   <section style="display:flex; flex-direction:column; gap:12px;">
@@ -99,9 +124,10 @@
   </section>
 </main>
 <script>
-let lastGen = -1;
 let stateCache = null;
 let pointerDown = false;
+let currentBlobUrl = null;
+let lastCardRenderMs = 0;
 
 async function sendCmd(peripheral_id, command) {
   await fetch('/api/command', {
@@ -159,7 +185,7 @@ function renderCards(state) {
   cards.innerHTML = '';
 
   for (const p of state.peripherals) {
-    if (p.category === 'button') {
+    if (p.kind === 'button') {
       const b = document.createElement('button');
       b.textContent = p.state.label || p.id;
       if (p.state.pressed) b.classList.add('active');
@@ -253,34 +279,91 @@ function renderCards(state) {
   }
 }
 
-async function poll() {
-  try {
-    const r = await fetch('/api/state');
-    const state = await r.json();
-    stateCache = state;
-    document.getElementById('board-name').textContent = state.board.name;
-    document.getElementById('chip-badge').textContent = state.chip.toUpperCase();
-    document.getElementById('sim-time').textContent = (state.sim_time_ns / 1e9).toFixed(3) + ' s';
+function applyState(state) {
+  stateCache = state;
+  document.getElementById('board-name').textContent = state.board.name;
+  document.getElementById('chip-badge').textContent = state.chip.toUpperCase();
+  document.getElementById('sim-time').textContent = (state.sim_time_ns / 1e9).toFixed(3) + ' s';
+  document.getElementById('speed-ratio').textContent = (state.realtime_ratio || 0).toFixed(2) + 'x RT';
 
-    if (state.display) {
-      const bezel = document.getElementById('bezel');
-      bezel.className = 'bezel ' + state.display.shape;
-      document.getElementById('display-meta').textContent =
-        `${state.display.peripheral_id}: ${state.display.width}x${state.display.height} (${state.display.kind}) • refreshes: ${state.display.refresh_count}`;
-      if (state.display.generation !== lastGen) {
-        lastGen = state.display.generation;
-        screenEl.src = `/api/frame.png?g=${lastGen}&t=${Date.now()}`;
-      }
+  if (state.display) {
+    const d = state.display;
+    const bezel = document.getElementById('bezel');
+    bezel.className = 'bezel ' + d.shape;
+    document.getElementById('display-meta').textContent =
+      `${d.peripheral_id}: ${d.width}x${d.height} (${d.kind}) • refreshes: ${d.refresh_count}`;
+
+    const hud = document.getElementById('timing-hud');
+    hud.style.display = 'flex';
+    document.getElementById('hud-fps').textContent = (d.measured_fps || 0).toFixed(1);
+    document.getElementById('hud-latency').textContent =
+      d.last_refresh_ms >= 1000
+        ? (d.last_refresh_ms / 1000).toFixed(2) + ' s'
+        : (d.last_refresh_ms || 0).toFixed(1) + ' ms';
+
+    const statusEl = document.getElementById('hud-status');
+    const progWrap = document.getElementById('epd-progress-wrap');
+    const progBar = document.getElementById('epd-progress-bar');
+    if (d.busy) {
+      const pct = Math.round((d.refresh_progress || 0) * 100);
+      statusEl.textContent = `REFRESHING (${pct}%)`;
+      statusEl.style.color = 'var(--accent)';
+      progWrap.style.display = 'block';
+      progBar.style.width = `${pct}%`;
+    } else {
+      statusEl.textContent = 'IDLE';
+      statusEl.style.color = 'var(--ok)';
+      progWrap.style.display = 'none';
     }
+  }
 
+  const now = performance.now();
+  if (now - lastCardRenderMs >= 250) {
+    lastCardRenderMs = now;
     renderCards(state);
-    document.getElementById('uart-log').textContent = (state.uart_lines || []).slice(-80).join('\n');
-    document.getElementById('event-log').textContent = (state.event_log || []).slice(-40).join('\n');
-  } catch (e) {}
+  }
+  document.getElementById('uart-log').textContent = (state.uart_lines || []).slice(-80).join('\n');
+  document.getElementById('event-log').textContent = (state.event_log || []).slice(-40).join('\n');
 }
 
-setInterval(poll, 350);
-poll();
+function applyPngBlob(blob) {
+  const nextUrl = URL.createObjectURL(blob);
+  const oldUrl = currentBlobUrl;
+  currentBlobUrl = nextUrl;
+  screenEl.onload = () => {
+    if (oldUrl) URL.revokeObjectURL(oldUrl);
+  };
+  screenEl.src = nextUrl;
+}
+
+function connectWs() {
+  const badge = document.getElementById('ws-badge');
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(`${proto}//${location.host}/ws`);
+  ws.binaryType = 'blob';
+
+  ws.onopen = () => {
+    badge.textContent = 'LIVE WS 60Hz';
+    badge.className = 'badge live';
+  };
+  ws.onmessage = (evt) => {
+    if (typeof evt.data === 'string') {
+      try {
+        applyState(JSON.parse(evt.data));
+      } catch (e) {}
+    } else if (evt.data instanceof Blob) {
+      applyPngBlob(evt.data);
+    }
+  };
+  ws.onclose = () => {
+    badge.textContent = 'RECONNECTING...';
+    badge.className = 'badge busy';
+    setTimeout(connectWs, 1000);
+  };
+  ws.onerror = () => ws.close();
+}
+
+connectWs();
 </script>
 </body>
 </html>

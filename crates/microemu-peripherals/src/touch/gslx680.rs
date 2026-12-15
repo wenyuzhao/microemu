@@ -24,6 +24,7 @@ pub struct Gslx680 {
     page: u32,
     fw_writes: u32,
     running: bool,
+    startup_ready_ns: u64,
     f0_latch: u8,
     contacts: [TouchContact; 5],
 }
@@ -53,6 +54,7 @@ impl Gslx680 {
             page: 0,
             fw_writes: 0,
             running: true,
+            startup_ready_ns: 0,
             f0_latch: 0,
             contacts: [TouchContact::default(); 5],
         }
@@ -135,15 +137,13 @@ impl Peripheral for Gslx680 {
     fn tick(&mut self, sim_time_ns: u64, actions: &mut Vec<PeripheralAction>) {
         let mut changed = false;
         for c in &mut self.contacts {
-            if c.active {
-                if let Some(t) = c.release_at_ns {
-                    if sim_time_ns >= t {
+            if c.active
+                && let Some(t) = c.release_at_ns
+                    && sim_time_ns >= t {
                         c.active = false;
                         c.release_at_ns = None;
                         changed = true;
                     }
-                }
-            }
         }
         if changed {
             let any = self.contacts.iter().any(|c| c.active);
@@ -170,6 +170,10 @@ impl Peripheral for Gslx680 {
                 }
                 0xE0 if !payload.is_empty() => {
                     self.running = payload[0] == 0x00;
+                    if self.running {
+                        // Real GSLX680 DSP boots uploaded firmware in ~20 ms before 0xB0 == 0x5A5A5A5A
+                        self.startup_ready_ns = req.sim_time_ns.saturating_add(20_000_000);
+                    }
                 }
                 0x00..=0x7F if !payload.is_empty() => {
                     self.fw_writes = self.fw_writes.saturating_add(1);
@@ -189,7 +193,7 @@ impl Peripheral for Gslx680 {
             }
             0xB0 => {
                 // Firmware status check register: 0x5A5A5A5A when started
-                let val = if self.running { 0x5A } else { 0x00 };
+                let val = if self.running && req.sim_time_ns >= self.startup_ready_ns { 0x5A } else { 0x00 };
                 out.fill(val);
             }
             0x80 => {

@@ -11,9 +11,9 @@ Each target hardware device is described purely as a declarative `.toml` configu
 | `m5papers3` | **M5Stack PaperS3** | 4.7" 960×540 16-gray ED047TC1 parallel EPD | GT911 touch, BMI270 IMU, BM8563 RTC, Battery ADC + CHG_STAT, PWM Buzzer, Status LED, Power-off latch, SPI microSD |
 | `m5papermono` | **M5Stack PaperMono** | 3.97" 800×480 4-gray SSD1677 SPI EPD | FT6336G touch, Frontlight (M5PM1 PWM0), SX1262 LoRa, ST25R3916 NFC, PDM Mic, Buzzer, BMI270 IMU, RX8130CE RTC, M5PM1, IP2315 charger, M5IOE1, Composite RGB LED, 2 buttons, 4-bit SDMMC |
 | `m5papercolor` | **M5Stack PaperColor** | 4.0" 400×600 Spectra 6 (ED2208) 6-color SPI EPD | ES8311 DAC + AW8737A PA, ES7210 Mic ADC, SHT40 Temp/Humidity, RX8130CE RTC, M5PM1, 2× WS2812 RGB LEDs, IR TX, 3 tactile buttons, SPI microSD |
-| `m5stack_chan` | **M5Stack Stack-Chan** | 2.0" 320×240 ILI9342C IPS LCD | CoreS3 (FT6336U touch, GC0308 0.3MP DVP camera, AW88298 I2S amp, ES7210 mic ADC, BMI270 IMU, BMM150 mag, LTR-553 ALS/Prox, BM8563 RTC, AXP2101 PMIC, AW9523 IOE, SPI microSD) + Base (2× Feetech SCS0009 UART servos, PY32 IOE + 12× RGB LEDs, Si12T 3-zone top touch, INA226 power monitor, ST25R3916 NFC, IR TX/RX) |
+| `m5stack-chan` | **M5Stack Stack-Chan** | 2.0" 320×240 ILI9342C IPS LCD | CoreS3 (FT6336U touch, GC0308 0.3MP DVP camera, AW88298 I2S amp, ES7210 mic ADC, BMI270 IMU, BMM150 mag, LTR-553 ALS/Prox, BM8563 RTC, AXP2101 PMIC, AW9523 IOE, SPI microSD) + Base (2× Feetech SCS0009 UART servos, PY32 IOE + 12× RGB LEDs, Si12T 3-zone top touch, INA226 power monitor, ST25R3916 NFC, IR TX/RX) |
 | `m5stopwatch` | **M5Stack StopWatch** | 1.75" 466×466 Round CO5300 QSPI AMOLED | CST820 touch, BMI270 IMU, RX8130CE RTC, ES8311 codec + AW8737A amp, Haptic vibration motor, M5PM1, M5IOE1, 2 side buttons |
-| `eegoread_a4` | **EEGOREAD A4** | 3.98" 768×552 UC8279C SPI EPD | GSLX680 touch (with FW upload & calibration), LM3630A dual warm/cool frontlight, CW2015 fuel gauge, Battery ADC fallback, PCF8563/BM8563 RTC, Power latch, 3 tactile buttons (Up/Down/Power), SPI microSD |
+| `eegoread-a4` | **EEGOREAD A4** | 3.98" 768×552 UC8279C SPI EPD | GSLX680 touch (with FW upload & calibration), LM3630A dual warm/cool frontlight, CW2015 fuel gauge, Battery ADC fallback, PCF8563/BM8563 RTC, Power latch, 3 tactile buttons (Up/Down/Power), SPI microSD |
 
 ## Architecture
 
@@ -27,8 +27,8 @@ microemu
 │   ├── microemu-cosim             # Protobuf wire client (--cosim-tcp), host control (--control-tcp), esp-emu runner
 │   ├── microemu-peripherals       # Reusable protocol-accurate IC models (displays, touch, PMICs, IOEs, sensors, audio, LoRa, NFC, IR, servos, camera)
 │   ├── microemu-machine           # Machine orchestrator + Virtual Expander Pin Graph (M5PM1/M5IOE1/AW9523 -> downstream ICs)
-│   └── microemu-ui                # Embedded Web UI + REST API (live display, touch, buttons, sensors, LEDs, LoRa/NFC/IR injectors, UART log)
-└── src/main.rs                    # CLI binary
+│   ├── microemu-ui                # Embedded Web UI + REST API (live display, touch, buttons, sensors, LEDs, LoRa/NFC/IR injectors, UART log)
+│   └── microemu-cli               # CLI binary (`microemu`) & integration tests
 ```
 
 ### Extending with New CPUs or Boards
@@ -47,7 +47,7 @@ microemu
    ```sh
    cargo run -- list-boards
    cargo run -- validate-all
-   cargo run -- inspect m5stack_chan
+   cargo run -- inspect m5stack-chan
    ```
 
 3. Run a board with a merged ESP32-S3 firmware image:

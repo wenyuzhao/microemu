@@ -27,6 +27,8 @@ pub struct M5pm1 {
     last_out_mask: u8,
     pwm_duty: [f32; 2],
     pwm_freq_hz: u32,
+    adc_ready_ns: u64,
+    wdt_last_sec_ns: u64,
 }
 
 impl M5pm1 {
@@ -73,6 +75,8 @@ impl M5pm1 {
             last_out_mask: 0,
             pwm_duty: [0.0; 2],
             pwm_freq_hz: 5000,
+            adc_ready_ns: 0,
+            wdt_last_sec_ns: 0,
         };
         s.sync_voltage_regs();
         s
@@ -152,6 +156,35 @@ impl Peripheral for M5pm1 {
         }
     }
 
+    fn tick(&mut self, sim_time_ns: u64, actions: &mut Vec<PeripheralAction>) {
+        if self.adc_ready_ns > 0 && sim_time_ns >= self.adc_ready_ns {
+            self.adc_ready_ns = 0;
+            self.regs[0x2A] &= 0x7F;
+            let mv = self.battery_mv / 2;
+            self.regs[0x28] = (mv & 0xFF) as u8;
+            self.regs[0x29] = ((mv >> 8) & 0x0F) as u8;
+        }
+        // 1 Hz hardware watchdog countdown when WDT_CNT (reg 0x0A) > 0
+        if self.regs[0x0A] > 0 {
+            if self.wdt_last_sec_ns == 0 {
+                self.wdt_last_sec_ns = sim_time_ns;
+            } else if sim_time_ns.saturating_sub(self.wdt_last_sec_ns) >= 1_000_000_000 {
+                let elapsed_secs =
+                    ((sim_time_ns - self.wdt_last_sec_ns) / 1_000_000_000).min(255) as u8;
+                self.wdt_last_sec_ns += elapsed_secs as u64 * 1_000_000_000;
+                self.regs[0x0A] = self.regs[0x0A].saturating_sub(elapsed_secs);
+                if self.regs[0x0A] == 0 {
+                    // WDT expired -> record wake/reset source bit 4
+                    self.regs[0x05] |= 0x10;
+                    actions.push(PeripheralAction::Log {
+                        source: self.id.clone(),
+                        message: "M5PM1 hardware watchdog expired (WDT_CNT reached 0)".to_string(),
+                    });
+                }
+            }
+        }
+    }
+
     fn on_i2c(
         &mut self,
         req: &I2cTransferRequest,
@@ -182,12 +215,19 @@ impl Peripheral for M5pm1 {
                             });
                         }
                     }
+                    0x0A => {
+                        // WDT_CNT (seconds): arm / update watchdog countdown anchor
+                        self.regs[0x0A] = b;
+                        self.wdt_last_sec_ns = req.sim_time_ns;
+                    }
+                    0x0B if b == 0xA5 => {
+                        // Feed watchdog
+                        self.wdt_last_sec_ns = req.sim_time_ns;
+                    }
                     0x2A => {
-                        // ADC_CTRL: clear busy bit immediately and load synthetic mV
-                        self.regs[0x2A] = b & 0x7F;
-                        let mv = self.battery_mv / 2;
-                        self.regs[0x28] = (mv & 0xFF) as u8;
-                        self.regs[0x29] = ((mv >> 8) & 0x0F) as u8;
+                        // ADC_CTRL: real 100 us SAR ADC conversion busy window
+                        self.regs[0x2A] = b | 0x80;
+                        self.adc_ready_ns = req.sim_time_ns.saturating_add(100_000);
                     }
                     0x30 | 0x31 => {
                         self.regs[r as usize] = b;
@@ -207,6 +247,13 @@ impl Peripheral for M5pm1 {
                     }
                 }
             }
+        }
+        if self.adc_ready_ns > 0 && req.sim_time_ns >= self.adc_ready_ns {
+            self.adc_ready_ns = 0;
+            self.regs[0x2A] &= 0x7F;
+            let mv = self.battery_mv / 2;
+            self.regs[0x28] = (mv & 0xFF) as u8;
+            self.regs[0x29] = ((mv >> 8) & 0x0F) as u8;
         }
         self.sync_voltage_regs();
         let mut out = Vec::with_capacity(req.read_len);
@@ -257,6 +304,7 @@ impl Peripheral for M5pm1 {
                 "pwm1_duty": self.pwm_duty[1],
                 "pwm_freq_hz": self.pwm_freq_hz,
                 "frontlight_level": frontlight,
+                "wdt_cnt_s": self.regs[0x0A],
             }),
         }
     }

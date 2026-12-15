@@ -60,8 +60,8 @@ impl Peripheral for PdmMic {
     }
 
     fn tick(&mut self, sim_time_ns: u64, actions: &mut Vec<PeripheralAction>) {
-        if let Some(din) = self.data_in {
-            if self.powered
+        if let Some(din) = self.data_in
+            && self.powered
                 && self.active
                 && !self.mic_buf.is_empty()
                 && sim_time_ns.saturating_sub(self.last_push_ns) >= 10_000_000
@@ -77,7 +77,6 @@ impl Peripheral for PdmMic {
                     });
                 }
             }
-        }
     }
 
     fn on_i2s_format(

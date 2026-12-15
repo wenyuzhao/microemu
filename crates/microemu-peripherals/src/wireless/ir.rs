@@ -116,8 +116,8 @@ impl Peripheral for IrTransceiver {
         sim_time_ns: u64,
         actions: &mut Vec<PeripheralAction>,
     ) {
-        if let HostCommand::IrSendNec { address, command } = cmd {
-            if let Some(rx) = self.rx_pin {
+        if let HostCommand::IrSendNec { address, command } = cmd
+            && let Some(rx) = self.rx_pin {
                 let durations_ns = Self::encode_nec_pulses(address, command);
                 actions.push(PeripheralAction::DrivePulses {
                     pin: rx,
@@ -131,7 +131,6 @@ impl Peripheral for IrTransceiver {
                 }
                 self.rx_frames.push(desc);
             }
-        }
     }
 
     fn snapshot(&self) -> PeripheralSnapshot {

@@ -1,5 +1,6 @@
 use anyhow::Result;
 use axum::extract::State;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
@@ -7,6 +8,7 @@ use axum::{Json, Router};
 use microemu_core::HostCommand;
 use microemu_machine::MachineHandle;
 use serde::Deserialize;
+use std::time::Duration;
 use tokio::net::TcpListener;
 use tracing::info;
 
@@ -81,10 +83,66 @@ async fn api_reset(
     }
 }
 
-/// Start the embedded HTTP/REST live emulator dashboard.
+async fn ws_stream(ws: WebSocketUpgrade, State(handle): State<MachineHandle>) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_ws(socket, handle))
+}
+
+async fn handle_ws(mut socket: WebSocket, handle: MachineHandle) {
+    let mut last_gen: Option<u64> = None;
+    let mut frame_tick = tokio::time::interval(Duration::from_millis(16)); // up to ~60 FPS
+    let mut state_tick = tokio::time::interval(Duration::from_millis(100)); // 10 Hz HUD telemetry
+
+    // Push initial state + frame immediately upon connect
+    if let Ok(json) = serde_json::to_string(&handle.snapshot())
+        && socket.send(Message::Text(json.into())).await.is_err() {
+            return;
+        }
+    if let Ok(Some((generation, png))) = handle.primary_frame_png() {
+        last_gen = Some(generation);
+        if socket.send(Message::Binary(png.into())).await.is_err() {
+            return;
+        }
+    }
+
+    loop {
+        tokio::select! {
+            _ = frame_tick.tick() => {
+                let current_gen = handle.primary_display_generation();
+                if current_gen != last_gen
+                    && let Ok(Some((generation, png))) = handle.primary_frame_png() {
+                        last_gen = Some(generation);
+                        if socket.send(Message::Binary(png.into())).await.is_err() {
+                            break;
+                        }
+                    }
+            }
+            _ = state_tick.tick() => {
+                if let Ok(json) = serde_json::to_string(&handle.snapshot())
+                    && socket.send(Message::Text(json.into())).await.is_err() {
+                        break;
+                    }
+            }
+            msg = socket.recv() => {
+                match msg {
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(Message::Ping(p))) => {
+                        if socket.send(Message::Pong(p)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) => break,
+                }
+            }
+        }
+    }
+}
+
+/// Start the embedded HTTP/REST + WebSocket (60 FPS live display) emulator dashboard.
 pub async fn serve_ui(bind_addr: &str, handle: MachineHandle) -> Result<()> {
     let app = Router::new()
         .route("/", get(index))
+        .route("/ws", get(ws_stream))
         .route("/api/state", get(api_state))
         .route("/api/frame.png", get(api_frame_png))
         .route("/api/command", post(api_command))

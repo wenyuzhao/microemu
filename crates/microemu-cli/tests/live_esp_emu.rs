@@ -30,7 +30,7 @@ async fn live_esp_emu_registers_all_six_boards_cleanly() {
     };
 
     let cpus = CpuBackendRegistry::with_builtins();
-    let boards = discover_boards(Path::new("boards")).expect("discover boards/");
+    let boards = discover_boards(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../boards")).expect("discover boards/");
     assert_eq!(boards.len(), 6);
 
     for (idx, (_path, cfg)) in boards.into_iter().enumerate() {

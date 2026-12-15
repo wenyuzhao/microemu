@@ -4,11 +4,16 @@ use microemu_core::{
 };
 use serde_json::json;
 
+const FRAME_PERIOD_60HZ_NS: u64 = 16_666_667; // 60 Hz AMOLED refresh period
+const TE_PULSE_WIDTH_NS: u64 = 500_000; // 500 us VSYNC TE pulse
+const WAKE_SETTLE_NS: u64 = 120_000_000; // 120 ms MIPI DCS SLPOUT / SWRESET settle
+
 /// CO5300 QSPI AMOLED Display Controller (468x468 / 466x466 round AMOLED, used in M5StopWatch).
 ///
-/// Decodes QSPI opcodes (`0x02` single-line cmd/param, `0x32` quad-line pixel write,
-/// `0x12` 1-4-4 write) and MIPI DCS commands: CASET (0x2A), RASET (0x2B),
-/// RAMWR (0x2C), RAMWRC (0x3C), WRDISBV (0x51), COLMOD (0x3A), DISPON/OFF.
+/// Models real 60 Hz AMOLED scanout:
+/// - Writes land in controller GRAM (`gram_rgb`).
+/// - Visible panel framebuffer updates on 60 Hz VSYNC boundaries (synchronized with `TE` pulse),
+///   scaled by `WRDISBV` (`0x51`) brightness and gated by `SLPOUT` 120 ms wake settle / `DISPON`.
 pub struct Co5300 {
     id: String,
     cs: u8,
@@ -21,11 +26,15 @@ pub struct Co5300 {
     rst: Option<PinRef>,
     power: Option<PinRef>,
     powered: bool,
+    sleep_in: bool,
+    wake_ready_ns: u64,
     display_on: bool,
     brightness: u8,
     colmod: u8,
     offset_x: u16,
     offset_y: u16,
+    gram_rgb: Vec<u8>,
+    gram_dirty: bool,
     fb: Framebuffer,
     cur_cmd: u8,
     xs: u16,
@@ -36,7 +45,7 @@ pub struct Co5300 {
     y: u16,
     odd: Vec<u8>,
     frame_head: Vec<u8>,
-    last_te_ns: u64,
+    last_vsync_ns: u64,
 }
 
 impl Co5300 {
@@ -63,6 +72,8 @@ impl Co5300 {
         } else {
             DisplayShape::Rect
         };
+        let fb = Framebuffer::new(width, height, DisplayKind::AmoledRgb, shape);
+        let gram_rgb = fb.rgb.clone();
         Self {
             id,
             cs,
@@ -75,12 +86,16 @@ impl Co5300 {
             rst,
             power,
             powered: true,
+            sleep_in: false,
+            wake_ready_ns: 0,
             display_on: true,
             brightness: 255,
-            colmod: 0x55, // RGB565 default
+            colmod: 0x55,
             offset_x,
             offset_y,
-            fb: Framebuffer::new(width, height, DisplayKind::AmoledRgb, shape),
+            gram_rgb,
+            gram_dirty: false,
+            fb,
             cur_cmd: 0,
             xs: offset_x,
             xe: offset_x + width.saturating_sub(1) as u16,
@@ -90,13 +105,15 @@ impl Co5300 {
             y: offset_y,
             odd: Vec::new(),
             frame_head: Vec::new(),
-            last_te_ns: 0,
+            last_vsync_ns: 0,
         }
     }
 
-    fn reset_state(&mut self) {
+    fn reset_state(&mut self, sim_time_ns: u64) {
         self.cur_cmd = 0;
         self.display_on = true;
+        self.sleep_in = false;
+        self.wake_ready_ns = sim_time_ns.saturating_add(WAKE_SETTLE_NS);
         self.colmod = 0x55;
         self.xs = self.offset_x;
         self.xe = self.offset_x + self.fb.width.saturating_sub(1) as u16;
@@ -106,16 +123,35 @@ impl Co5300 {
         self.y = self.ys;
         self.odd.clear();
         self.frame_head.clear();
+        self.gram_dirty = true;
     }
 
-    fn exec_cmd(&mut self, cmd: u8, params: &[u8]) {
+    fn exec_cmd(&mut self, cmd: u8, params: &[u8], sim_time_ns: u64) {
         self.cur_cmd = cmd;
         match cmd {
-            0x01 => self.reset_state(),
-            0x28 => self.display_on = false,
-            0x29 => self.display_on = true,
+            0x01 => self.reset_state(sim_time_ns),
+            0x10 => {
+                self.sleep_in = true;
+                self.gram_dirty = true;
+            }
+            0x11 => {
+                self.sleep_in = false;
+                self.wake_ready_ns = sim_time_ns.saturating_add(WAKE_SETTLE_NS);
+                self.gram_dirty = true;
+            }
+            0x28 => {
+                self.display_on = false;
+                self.gram_dirty = true;
+            }
+            0x29 => {
+                self.display_on = true;
+                self.gram_dirty = true;
+            }
             0x3A if !params.is_empty() => self.colmod = params[0],
-            0x51 if !params.is_empty() => self.brightness = params[0],
+            0x51 if !params.is_empty() => {
+                self.brightness = params[0];
+                self.gram_dirty = true;
+            }
             0x2A if params.len() >= 4 => {
                 self.xs = u16::from_be_bytes([params[0], params[1]]);
                 self.xe = u16::from_be_bytes([params[2], params[3]]);
@@ -132,11 +168,10 @@ impl Co5300 {
                     self.write_pixels(params);
                 }
             }
-            0x3C => {
-                if !params.is_empty() {
+            0x3C
+                if !params.is_empty() => {
                     self.write_pixels(params);
                 }
-            }
             _ => {}
         }
     }
@@ -151,16 +186,27 @@ impl Co5300 {
         let usable = (buf.len() / bpp) * bpp;
         self.odd.extend_from_slice(&buf[usable..]);
 
-        let mut wrapped = false;
+        let w = self.fb.width as usize;
+        let h = self.fb.height as usize;
         for chunk in buf[..usable].chunks_exact(bpp) {
-            let lx = self.x.saturating_sub(self.offset_x) as u32;
-            let ly = self.y.saturating_sub(self.offset_y) as u32;
             if self.x >= self.offset_x && self.y >= self.offset_y {
-                if bpp == 2 {
-                    let px = u16::from_be_bytes([chunk[0], chunk[1]]);
-                    self.fb.set_pixel_rgb565(lx, ly, px);
-                } else {
-                    self.fb.set_pixel_rgb(lx, ly, chunk[0], chunk[1], chunk[2]);
+                let lx = (self.x - self.offset_x) as usize;
+                let ly = (self.y - self.offset_y) as usize;
+                if lx < w && ly < h {
+                    let o = (ly * w + lx) * 3;
+                    if bpp == 2 {
+                        let px = u16::from_be_bytes([chunk[0], chunk[1]]);
+                        let r = (((px >> 11) & 0x1F) as u8) << 3;
+                        let g = (((px >> 5) & 0x3F) as u8) << 2;
+                        let b = ((px & 0x1F) as u8) << 3;
+                        self.gram_rgb[o] = r | (r >> 5);
+                        self.gram_rgb[o + 1] = g | (g >> 6);
+                        self.gram_rgb[o + 2] = b | (b >> 5);
+                    } else {
+                        self.gram_rgb[o] = chunk[0];
+                        self.gram_rgb[o + 1] = chunk[1];
+                        self.gram_rgb[o + 2] = chunk[2];
+                    }
                 }
             }
             self.x += 1;
@@ -169,13 +215,35 @@ impl Co5300 {
                 self.y += 1;
                 if self.y > self.ye {
                     self.y = self.ys;
-                    wrapped = true;
                 }
             }
         }
-        if wrapped || usable > 0 {
-            self.fb.mark_refreshed();
+        if usable > 0 {
+            self.gram_dirty = true;
         }
+    }
+
+    /// Scanout GRAM -> visible AMOLED framebuffer on 60 Hz VSYNC boundary.
+    fn scanout(&mut self, sim_time_ns: u64) {
+        if !self.gram_dirty {
+            return;
+        }
+        let lit = self.powered
+            && self.display_on
+            && !self.sleep_in
+            && sim_time_ns >= self.wake_ready_ns;
+        if !lit {
+            self.fb.rgb.fill(0);
+        } else if self.brightness == 255 {
+            self.fb.rgb.copy_from_slice(&self.gram_rgb);
+        } else {
+            let br = self.brightness as u16;
+            for (dst, &src) in self.fb.rgb.iter_mut().zip(self.gram_rgb.iter()) {
+                *dst = ((src as u16 * br) / 255) as u8;
+            }
+        }
+        self.gram_dirty = false;
+        self.fb.record_frame_at(sim_time_ns, FRAME_PERIOD_60HZ_NS);
     }
 }
 
@@ -185,7 +253,7 @@ impl Peripheral for Co5300 {
             id: self.id.clone(),
             kind: "co5300".to_string(),
             category: "display".to_string(),
-            description: format!("CO5300 {}x{} QSPI AMOLED", self.fb.width, self.fb.height),
+            description: format!("CO5300 {}x{} QSPI AMOLED (60 Hz)", self.fb.width, self.fb.height),
         }
     }
 
@@ -195,12 +263,10 @@ impl Peripheral for Co5300 {
         if let Some(PinRef::Mcu(p)) = self.te {
             gpio.drive_pins.push(p);
         }
-        for opt in [&self.rst, &self.power] {
-            if let Some(p) = opt {
-                match p {
-                    PinRef::Mcu(g) => gpio.watch_pins.push(*g),
-                    PinRef::Expander { device, pin } => virtual_inputs.push((device.clone(), *pin)),
-                }
+        for p in [&self.rst, &self.power].into_iter().flatten() {
+            match p {
+                PinRef::Mcu(g) => gpio.watch_pins.push(*g),
+                PinRef::Expander { device, pin } => virtual_inputs.push((device.clone(), *pin)),
             }
         }
         BusClaims {
@@ -219,15 +285,15 @@ impl Peripheral for Co5300 {
         }
     }
 
-    fn reset(&mut self, _sim_time_ns: u64, _actions: &mut Vec<PeripheralAction>) {
-        self.reset_state();
+    fn reset(&mut self, sim_time_ns: u64, _actions: &mut Vec<PeripheralAction>) {
+        self.reset_state(sim_time_ns);
+        self.wake_ready_ns = sim_time_ns;
     }
 
     fn tick(&mut self, sim_time_ns: u64, actions: &mut Vec<PeripheralAction>) {
-        // Generate 60Hz tearing-effect (TE) pulse if wired to an MCU GPIO
-        if let Some(PinRef::Mcu(te_pin)) = self.te {
-            if sim_time_ns.saturating_sub(self.last_te_ns) >= 16_666_667 {
-                self.last_te_ns = sim_time_ns;
+        if sim_time_ns.saturating_sub(self.last_vsync_ns) >= FRAME_PERIOD_60HZ_NS {
+            self.last_vsync_ns = sim_time_ns;
+            if let Some(PinRef::Mcu(te_pin)) = self.te {
                 actions.push(PeripheralAction::DriveGpio {
                     pin: te_pin,
                     high: true,
@@ -236,9 +302,10 @@ impl Peripheral for Co5300 {
                 actions.push(PeripheralAction::DriveGpio {
                     pin: te_pin,
                     high: false,
-                    at_ns: sim_time_ns + 500_000,
+                    at_ns: sim_time_ns + TE_PULSE_WIDTH_NS,
                 });
             }
+            self.scanout(sim_time_ns);
         }
     }
 
@@ -247,11 +314,10 @@ impl Peripheral for Co5300 {
         req: &SpiTransferRequest,
         _actions: &mut Vec<PeripheralAction>,
     ) -> Option<Vec<u8>> {
-        // Case 1: Controller used explicit QSPI cmd + 24-bit addr phase (esp_lcd / M5GFX)
         if let (Some(_opcode), Some(addr)) = (req.cmd, req.addr) {
             if req.addr_bits >= 16 {
                 let dcs_cmd = ((addr >> 8) & 0xFF) as u8;
-                self.exec_cmd(dcs_cmd, &req.tx);
+                self.exec_cmd(dcs_cmd, &req.tx, req.sim_time_ns);
             } else if !req.tx.is_empty() {
                 self.write_pixels(&req.tx);
             }
@@ -261,7 +327,6 @@ impl Peripheral for Co5300 {
             return Some(vec![0u8; req.rx_len]);
         }
 
-        // Case 2: Raw byte-stream QSPI framing ([opcode, 0x00, dcs_cmd, 0x00, payload...])
         let mut tx = req.tx.as_slice();
         if self.frame_head.len() < 4 {
             let need = (4 - self.frame_head.len()).min(tx.len());
@@ -269,7 +334,7 @@ impl Peripheral for Co5300 {
             tx = &tx[need..];
             if self.frame_head.len() == 4 {
                 let dcs_cmd = self.frame_head[2];
-                self.exec_cmd(dcs_cmd, tx);
+                self.exec_cmd(dcs_cmd, tx, req.sim_time_ns);
             }
         } else if !tx.is_empty() && matches!(self.cur_cmd, 0x2C | 0x3C) {
             self.write_pixels(tx);
@@ -286,14 +351,15 @@ impl Peripheral for Co5300 {
         device: &str,
         pin: u8,
         high: bool,
-        _sim_time_ns: u64,
+        sim_time_ns: u64,
         _actions: &mut Vec<PeripheralAction>,
     ) {
         if self.rst.as_ref().and_then(|p| p.as_expander()) == Some((device, pin)) && !high {
-            self.reset_state();
+            self.reset_state(sim_time_ns);
         }
         if self.power.as_ref().and_then(|p| p.as_expander()) == Some((device, pin)) {
             self.powered = high;
+            self.gram_dirty = true;
         }
     }
 
@@ -310,8 +376,9 @@ impl Peripheral for Co5300 {
                 "width": self.fb.width,
                 "height": self.fb.height,
                 "powered": self.powered,
-                "display_on": self.display_on,
+                "display_on": self.display_on && !self.sleep_in,
                 "brightness": self.brightness,
+                "measured_fps": self.fb.measured_fps,
                 "refresh_count": self.fb.refresh_count,
                 "generation": self.fb.generation,
             }),

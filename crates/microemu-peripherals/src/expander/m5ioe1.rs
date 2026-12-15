@@ -26,6 +26,8 @@ pub struct M5ioe1 {
     pwm_freq_hz: u32,
     neopixel_count: u8,
     leds: Vec<[u8; 3]>,
+    adc_ready_ns: u64,
+    temp_ready_ns: u64,
 }
 
 impl M5ioe1 {
@@ -59,6 +61,8 @@ impl M5ioe1 {
             pwm_freq_hz: 5000,
             neopixel_count,
             leds: vec![[0, 0, 0]; neopixel_count as usize],
+            adc_ready_ns: 0,
+            temp_ready_ns: 0,
         }
     }
 
@@ -172,18 +176,14 @@ impl Peripheral for M5ioe1 {
                         self.emit_gpio_changes(actions);
                     }
                     0x15 => {
-                        // ADC_CTRL: immediately finish conversion
-                        self.regs[0x15] = b & 0x3F;
-                        let val = 2048u16.to_le_bytes();
-                        self.regs[0x16] = val[0];
-                        self.regs[0x17] = val[1];
+                        // ADC_CTRL: real 100 us PY32 ADC conversion busy window
+                        self.regs[0x15] = (b & 0x3F) | 0x80;
+                        self.adc_ready_ns = req.sim_time_ns.saturating_add(100_000);
                     }
                     0x18 => {
-                        // TEMP_CTRL: ~25C
-                        self.regs[0x18] = b & 0x3F;
-                        let val = 1500u16.to_le_bytes();
-                        self.regs[0x19] = val[0];
-                        self.regs[0x1A] = val[1];
+                        // TEMP_CTRL: real 200 us internal temperature sensor conversion
+                        self.regs[0x18] = (b & 0x3F) | 0x80;
+                        self.temp_ready_ns = req.sim_time_ns.saturating_add(200_000);
                     }
                     0x1B..=0x22 => {
                         self.regs[r as usize] = b;
@@ -211,6 +211,20 @@ impl Peripheral for M5ioe1 {
                     }
                 }
             }
+        }
+        if self.adc_ready_ns > 0 && req.sim_time_ns >= self.adc_ready_ns {
+            self.adc_ready_ns = 0;
+            self.regs[0x15] &= 0x3F;
+            let val = 2048u16.to_le_bytes();
+            self.regs[0x16] = val[0];
+            self.regs[0x17] = val[1];
+        }
+        if self.temp_ready_ns > 0 && req.sim_time_ns >= self.temp_ready_ns {
+            self.temp_ready_ns = 0;
+            self.regs[0x18] &= 0x3F;
+            let val = 1500u16.to_le_bytes();
+            self.regs[0x19] = val[0];
+            self.regs[0x1A] = val[1];
         }
         let mut out = Vec::with_capacity(req.read_len);
         for i in 0..req.read_len {

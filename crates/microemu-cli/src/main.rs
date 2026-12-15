@@ -24,6 +24,7 @@ struct Cli {
 }
 
 #[derive(Debug, Subcommand)]
+#[allow(clippy::large_enum_variant)]
 enum Commands {
     /// List all discovered TOML board definitions.
     ListBoards,
@@ -41,7 +42,7 @@ enum Commands {
     ValidateAll,
     /// Run a full emulated machine with `esp-emu` and optional live Web UI.
     Run {
-        /// Board ID (e.g. `m5papers3`, `m5papermono`, `m5papercolor`, `m5stack_chan`, `m5stopwatch`, `eegoread_a4`) or `.toml` path.
+        /// Board ID (e.g. `m5papers3`, `m5papermono`, `m5papercolor`, `m5stack-chan`, `m5stopwatch`, `eegoread-a4`) or `.toml` path.
         #[arg(short, long)]
         board: String,
         /// Path to merged flash firmware image (`.bin` or `.hex`).
@@ -117,14 +118,13 @@ fn resolve_esp_emu_bin(explicit: &Path) -> PathBuf {
     if explicit.exists() {
         return explicit.to_path_buf();
     }
-    if explicit == Path::new("esp-emu") {
-        if let Ok(home) = std::env::var("HOME") {
+    if explicit == Path::new("esp-emu")
+        && let Ok(home) = std::env::var("HOME") {
             let candidate = PathBuf::from(home).join(".local/bin/esp-emu");
             if candidate.exists() {
                 return candidate;
             }
         }
-    }
     explicit.to_path_buf()
 }
 
@@ -142,7 +142,7 @@ async fn main() -> Result<()> {
     match cli.command {
         Commands::ListBoards => {
             let boards = discover_boards(&cli.boards_dir)?;
-            println!("{:<16} {:<24} {:<10} {}", "ID", "NAME", "SOC", "PERIPHERALS");
+            println!("{:<16} {:<24} {:<10} PERIPHERALS", "ID", "NAME", "SOC");
             println!("{}", "-".repeat(72));
             for (_path, cfg) in boards {
                 println!(
@@ -155,7 +155,7 @@ async fn main() -> Result<()> {
             }
         }
         Commands::ListCpus => {
-            println!("{:<12} {:<12} {:<14} {:<6} {}", "ID", "NAME", "ARCH", "CORES", "MAX_GPIO");
+            println!("{:<12} {:<12} {:<14} {:<6} MAX_GPIO", "ID", "NAME", "ARCH", "CORES");
             println!("{}", "-".repeat(60));
             for d in cpus.supported_chips() {
                 println!(

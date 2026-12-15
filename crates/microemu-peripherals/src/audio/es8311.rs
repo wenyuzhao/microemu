@@ -76,12 +76,10 @@ impl Peripheral for Es8311 {
     fn claims(&self) -> BusClaims {
         let mut gpio = GpioClaimSpec::default();
         let mut virtual_inputs = Vec::new();
-        for opt in [&self.power, &self.pa_en] {
-            if let Some(p) = opt {
-                match p {
-                    PinRef::Mcu(g) => gpio.watch_pins.push(*g),
-                    PinRef::Expander { device, pin } => virtual_inputs.push((device.clone(), *pin)),
-                }
+        for p in [&self.power, &self.pa_en].into_iter().flatten() {
+            match p {
+                PinRef::Mcu(g) => gpio.watch_pins.push(*g),
+                PinRef::Expander { device, pin } => virtual_inputs.push((device.clone(), *pin)),
             }
         }
         let mut i2s = Vec::new();
@@ -105,8 +103,8 @@ impl Peripheral for Es8311 {
     }
 
     fn tick(&mut self, sim_time_ns: u64, actions: &mut Vec<PeripheralAction>) {
-        if let Some(din) = self.data_in {
-            if self.i2s_rx_active
+        if let Some(din) = self.data_in
+            && self.i2s_rx_active
                 && !self.mic_buf.is_empty()
                 && sim_time_ns.saturating_sub(self.last_mic_push_ns) >= 10_000_000
             {
@@ -121,7 +119,6 @@ impl Peripheral for Es8311 {
                     });
                 }
             }
-        }
     }
 
     fn on_i2c(

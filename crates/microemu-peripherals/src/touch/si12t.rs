@@ -95,12 +95,11 @@ impl Peripheral for Si12t {
         _sim_time_ns: u64,
         _actions: &mut Vec<PeripheralAction>,
     ) {
-        if let HostCommand::TouchZone { zone, intensity } = cmd {
-            if (zone as usize) < 12 {
+        if let HostCommand::TouchZone { zone, intensity } = cmd
+            && (zone as usize) < 12 {
                 self.zone_levels[zone as usize] = intensity.min(3);
                 self.sync_output_regs();
             }
-        }
     }
 
     fn snapshot(&self) -> PeripheralSnapshot {

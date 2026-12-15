@@ -4,7 +4,16 @@ use microemu_core::{
 };
 use serde_json::json;
 
+const POWER_ON_NS: u64 = 200_000_000; // 200 ms charge-pump bring-up
+const POWER_OFF_NS: u64 = 100_000_000; // 100 ms power-down sequence
+const SPECTRA6_REFRESH_NS: u64 = 15_000_000_000; // 15.0 s real E Ink Spectra 6 (EL040EF1) full color refresh
+
 /// ED2208 / EL040EF1 E Ink Spectra 6 6-color SPI EPD controller (400x600, used in M5PaperColor).
+///
+/// Models real Spectra 6 electrophoretic timing:
+/// - 200 ms `POWER_ON` (`0x04`), 15.0 s full 6-color refresh (`0x12` / `0x17 0xA5|0xA7`), 100 ms `POWER_OFF` (`0x02`).
+/// - Active-LOW `BUSY_N` remains LOW throughout the full 15 s refresh sequence.
+/// - Progressive multi-phase pigment flash/separation animation before settling into the 6-color image.
 pub struct Ed2208 {
     id: String,
     cs: u8,
@@ -16,8 +25,9 @@ pub struct Ed2208 {
     power: Option<PinRef>,
     powered: bool,
     deep_sleep: bool,
+    sleep_after_refresh: bool,
     fb: Framebuffer,
-    /// Packed 4-bit-per-pixel staging buffer (2 pixels per byte: high nibble left, low nibble right).
+    target_rgb: Vec<u8>,
     ram: Vec<u8>,
     cur_cmd: u8,
     cmd_args: Vec<u8>,
@@ -28,7 +38,10 @@ pub struct Ed2208 {
     partial_mode: bool,
     cursor_byte: usize,
     busy_active: bool,
+    busy_start_ns: u64,
     busy_until_ns: u64,
+    refresh_in_flight: bool,
+    last_anim_step: u8,
 }
 
 impl Ed2208 {
@@ -45,7 +58,9 @@ impl Ed2208 {
         busy: Option<PinRef>,
         power: Option<PinRef>,
     ) -> Self {
-        let bytes = ((width as usize) * (height as usize) + 1) / 2;
+        let bytes = ((width as usize) * (height as usize)).div_ceil(2);
+        let fb = Framebuffer::new(width, height, DisplayKind::EpdSpectra6, DisplayShape::Rect);
+        let target_rgb = fb.rgb.clone();
         Self {
             id,
             cs,
@@ -57,7 +72,9 @@ impl Ed2208 {
             power,
             powered: true,
             deep_sleep: false,
-            fb: Framebuffer::new(width, height, DisplayKind::EpdSpectra6, DisplayShape::Rect),
+            sleep_after_refresh: false,
+            fb,
+            target_rgb,
             ram: vec![0x11; bytes], // 0x1 = White
             cur_cmd: 0,
             cmd_args: Vec::new(),
@@ -68,18 +85,31 @@ impl Ed2208 {
             partial_mode: false,
             cursor_byte: 0,
             busy_active: false,
+            busy_start_ns: 0,
             busy_until_ns: 0,
+            refresh_in_flight: false,
+            last_anim_step: 255,
         }
     }
 
-    fn set_busy(&mut self, active: bool, at_ns: u64, actions: &mut Vec<PeripheralAction>) {
-        self.busy_active = active;
+    fn start_busy(&mut self, start_ns: u64, duration_ns: u64, actions: &mut Vec<PeripheralAction>) {
+        self.busy_active = true;
+        self.busy_start_ns = start_ns;
+        self.busy_until_ns = start_ns.saturating_add(duration_ns);
+        self.fb.busy = true;
+        self.fb.refresh_progress = 0.0;
+        self.fb.last_refresh_duration_ns = duration_ns;
         if let Some(PinRef::Mcu(pin)) = self.busy {
-            // ED2208 / Spectra 6 BUSY is active-LOW (HIGH = idle/ready)
+            // ED2208 BUSY_N is active-LOW
             actions.push(PeripheralAction::DriveGpio {
                 pin,
-                high: !active,
-                at_ns,
+                high: false,
+                at_ns: start_ns,
+            });
+            actions.push(PeripheralAction::DriveGpio {
+                pin,
+                high: true,
+                at_ns: self.busy_until_ns,
             });
         }
     }
@@ -88,7 +118,7 @@ impl Ed2208 {
         let w = self.fb.width as usize;
         let h = self.fb.height as usize;
         if self.partial_mode && self.win_w > 0 && self.win_h > 0 {
-            let row_bytes = (self.win_w as usize + 1) / 2;
+            let row_bytes = (self.win_w as usize).div_ceil(2);
             let local_y = self.cursor_byte / row_bytes;
             let local_xb = self.cursor_byte % row_bytes;
             let gy = self.win_y as usize + local_y;
@@ -105,7 +135,7 @@ impl Ed2208 {
         self.cursor_byte += 1;
     }
 
-    fn render_framebuffer(&mut self) {
+    fn decode_target_rgb(&mut self) {
         let w = self.fb.width as usize;
         let h = self.fb.height as usize;
         for y in 0..h {
@@ -114,27 +144,83 @@ impl Ed2208 {
                 let b = self.ram[idx];
                 let c0 = Spectra6Color::from_nibble(b >> 4).to_rgb();
                 let c1 = Spectra6Color::from_nibble(b & 0x0F).to_rgb();
-                self.fb.set_pixel_rgb(x as u32, y as u32, c0[0], c0[1], c0[2]);
+                let o0 = (y * w + x) * 3;
+                self.target_rgb[o0..o0 + 3].copy_from_slice(&c0);
                 if x + 1 < w {
-                    self.fb
-                        .set_pixel_rgb((x + 1) as u32, y as u32, c1[0], c1[1], c1[2]);
+                    let o1 = (y * w + x + 1) * 3;
+                    self.target_rgb[o1..o1 + 3].copy_from_slice(&c1);
                 }
             }
         }
-        self.fb.mark_refreshed();
     }
 
-    fn trigger_refresh(&mut self, sim_time_ns: u64, actions: &mut Vec<PeripheralAction>) {
-        self.render_framebuffer();
-        self.set_busy(true, sim_time_ns, actions);
-        self.busy_until_ns = sim_time_ns + 5_000_000;
-        if let Some(PinRef::Mcu(pin)) = self.busy {
-            actions.push(PeripheralAction::DriveGpio {
-                pin,
-                high: true, // idle
-                at_ns: self.busy_until_ns,
-            });
+    fn advance_refresh_visual(&mut self, sim_time_ns: u64) {
+        if !self.busy_active {
+            return;
         }
+        let span = self.busy_until_ns.saturating_sub(self.busy_start_ns).max(1);
+        let elapsed = sim_time_ns.saturating_sub(self.busy_start_ns);
+        let progress = (elapsed as f64 / span as f64).clamp(0.0, 1.0) as f32;
+        self.fb.refresh_progress = progress;
+
+        if sim_time_ns >= self.busy_until_ns {
+            self.busy_active = false;
+            self.fb.busy = false;
+            self.fb.refresh_progress = 1.0;
+            if self.refresh_in_flight {
+                self.refresh_in_flight = false;
+                self.fb.rgb.copy_from_slice(&self.target_rgb);
+                self.fb.record_frame_at(sim_time_ns, span);
+                if self.sleep_after_refresh {
+                    self.deep_sleep = true;
+                    self.sleep_after_refresh = false;
+                }
+            }
+            return;
+        }
+
+        if !self.refresh_in_flight {
+            return;
+        }
+        let step = (progress * 12.0) as u8;
+        if step == self.last_anim_step {
+            return;
+        }
+        self.last_anim_step = step;
+
+        // Real Spectra 6 refreshes visibly flash across pigment states (dark -> white -> yellow/red -> settle)
+        let phase_color = match step {
+            0 | 2 => Some([0x18, 0x18, 0x18]), // dark reset pulse
+            1 | 3 | 5 => Some([0xF2, 0xF1, 0xEC]), // white clear pulse
+            4 => Some([0xE8, 0xD0, 0x48]),     // yellow pigment agitation
+            6 => Some([0xC0, 0x40, 0x38]),     // red pigment agitation
+            _ => None,                         // progressive settle into final Spectra 6 image
+        };
+        if let Some(c) = phase_color {
+            for px in self.fb.rgb.as_chunks_mut::<3>().0 {
+                px.copy_from_slice(&c);
+            }
+        } else {
+            let t = ((progress - 0.58) / 0.42).clamp(0.0, 1.0);
+            for (dst, &tgt) in self.fb.rgb.iter_mut().zip(self.target_rgb.iter()) {
+                *dst = (242.0 * (1.0 - t) + (tgt as f32) * t) as u8;
+            }
+        }
+        self.fb.generation += 1;
+    }
+
+    fn trigger_refresh(
+        &mut self,
+        sim_time_ns: u64,
+        total_ns: u64,
+        sleep_after: bool,
+        actions: &mut Vec<PeripheralAction>,
+    ) {
+        self.decode_target_rgb();
+        self.refresh_in_flight = true;
+        self.sleep_after_refresh = sleep_after;
+        self.last_anim_step = 255;
+        self.start_busy(sim_time_ns, total_ns, actions);
     }
 
     fn apply_args(&mut self, sim_time_ns: u64, actions: &mut Vec<PeripheralAction>) {
@@ -144,15 +230,16 @@ impl Ed2208 {
                 self.deep_sleep = true;
             }
             0x17 if !a.is_empty() && (a[0] == 0xA5 || a[0] == 0xA7) => {
-                // AUTO sequence: POWER_ON + DISPLAY_REFRESH + POWER_OFF [+ DEEP_SLEEP]
+                // AUTO: POWER_ON + DISPLAY_REFRESH + POWER_OFF [+ DEEP_SLEEP]
                 let sleep_after = a[0] == 0xA7;
-                self.trigger_refresh(sim_time_ns, actions);
-                if sleep_after {
-                    self.deep_sleep = true;
-                }
+                self.trigger_refresh(
+                    sim_time_ns,
+                    POWER_ON_NS + SPECTRA6_REFRESH_NS + POWER_OFF_NS,
+                    sleep_after,
+                    actions,
+                );
             }
             0x83 if a.len() >= 9 => {
-                // Partial window: x_start(2), x_end(2), y_start(2), y_end(2), en(1)
                 let xs = u16::from_be_bytes([a[0], a[1]]);
                 let xe = u16::from_be_bytes([a[2], a[3]]);
                 let ys = u16::from_be_bytes([a[4], a[5]]);
@@ -171,18 +258,22 @@ impl Ed2208 {
         self.cur_cmd = cmd;
         self.cmd_args.clear();
         match cmd {
+            0x02 => {
+                // POWER_OFF
+                self.refresh_in_flight = false;
+                self.start_busy(sim_time_ns, POWER_OFF_NS, actions);
+            }
+            0x04 => {
+                // POWER_ON
+                self.deep_sleep = false;
+                self.refresh_in_flight = false;
+                self.start_busy(sim_time_ns, POWER_ON_NS, actions);
+            }
             0x10 => {
-                // Data start transmission
                 self.cursor_byte = 0;
             }
             0x12 => {
-                // Display refresh
-                self.trigger_refresh(sim_time_ns, actions);
-            }
-            0x04 => {
-                // Power on
-                self.deep_sleep = false;
-                self.set_busy(false, sim_time_ns, actions);
+                self.trigger_refresh(sim_time_ns, SPECTRA6_REFRESH_NS, false, actions);
             }
             _ => {}
         }
@@ -238,13 +329,21 @@ impl Peripheral for Ed2208 {
         self.cmd_args.clear();
         self.partial_mode = false;
         self.deep_sleep = false;
-        self.set_busy(false, sim_time_ns, actions);
+        self.busy_active = false;
+        self.refresh_in_flight = false;
+        self.fb.busy = false;
+        self.fb.refresh_progress = 1.0;
+        if let Some(PinRef::Mcu(pin)) = self.busy {
+            actions.push(PeripheralAction::DriveGpio {
+                pin,
+                high: true, // idle
+                at_ns: sim_time_ns,
+            });
+        }
     }
 
-    fn tick(&mut self, sim_time_ns: u64, actions: &mut Vec<PeripheralAction>) {
-        if self.busy_active && sim_time_ns >= self.busy_until_ns {
-            self.set_busy(false, sim_time_ns, actions);
-        }
+    fn tick(&mut self, sim_time_ns: u64, _actions: &mut Vec<PeripheralAction>) {
+        self.advance_refresh_visual(sim_time_ns);
     }
 
     fn on_spi(
@@ -252,6 +351,7 @@ impl Peripheral for Ed2208 {
         req: &SpiTransferRequest,
         actions: &mut Vec<PeripheralAction>,
     ) -> Option<Vec<u8>> {
+        self.advance_refresh_visual(req.sim_time_ns);
         if let Some(cmd) = req.cmd {
             self.handle_command(cmd as u8, req.sim_time_ns, actions);
         }
@@ -313,6 +413,9 @@ impl Peripheral for Ed2208 {
                 "powered": self.powered,
                 "deep_sleep": self.deep_sleep,
                 "busy": self.busy_active,
+                "refresh_progress": self.fb.refresh_progress,
+                "last_refresh_ms": self.fb.last_refresh_duration_ns as f64 / 1_000_000.0,
+                "measured_fps": self.fb.measured_fps,
                 "refresh_count": self.fb.refresh_count,
                 "generation": self.fb.generation,
             }),

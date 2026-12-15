@@ -14,6 +14,10 @@ pub struct DisplayMeta {
     pub rotation: u16,
     pub generation: u64,
     pub refresh_count: u64,
+    pub busy: bool,
+    pub refresh_progress: f32,
+    pub last_refresh_ms: f32,
+    pub measured_fps: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -21,6 +25,7 @@ pub struct MachineSnapshot {
     pub board: BoardMeta,
     pub chip: String,
     pub sim_time_ns: u64,
+    pub realtime_ratio: f32,
     pub running: bool,
     pub display: Option<DisplayMeta>,
     pub peripherals: Vec<PeripheralSnapshot>,

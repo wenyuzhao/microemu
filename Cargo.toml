@@ -1,14 +1,15 @@
 [workspace]
 resolver = "3"
 members = [
-    ".",
     "crates/microemu-core",
     "crates/microemu-cosim",
     "crates/microemu-config",
     "crates/microemu-peripherals",
     "crates/microemu-machine",
     "crates/microemu-ui",
+    "crates/microemu-cli",
 ]
+default-members = ["crates/microemu-cli"]
 
 [workspace.package]
 version = "0.1.0"
@@ -39,23 +40,3 @@ microemu-config = { path = "crates/microemu-config" }
 microemu-peripherals = { path = "crates/microemu-peripherals" }
 microemu-machine = { path = "crates/microemu-machine" }
 microemu-ui = { path = "crates/microemu-ui" }
-
-[package]
-name = "microemu"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-
-[dependencies]
-anyhow.workspace = true
-clap.workspace = true
-serde_json.workspace = true
-tokio.workspace = true
-tracing.workspace = true
-tracing-subscriber.workspace = true
-microemu-core.workspace = true
-microemu-config.workspace = true
-microemu-cosim.workspace = true
-microemu-peripherals.workspace = true
-microemu-machine.workspace = true
-microemu-ui.workspace = true

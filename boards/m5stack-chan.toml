@@ -1,5 +1,5 @@
 [board]
-id = "m5stack_chan"
+id = "m5stack-chan"
 name = "M5Stack Stack-Chan"
 manufacturer = "M5Stack"
 model = "CoreS3 + Stack-Chan Base"

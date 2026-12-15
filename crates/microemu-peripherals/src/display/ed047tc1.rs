@@ -7,9 +7,8 @@ use serde_json::json;
 /// ED047TC1 4.7" 960x540 16-level Grayscale 8-bit Parallel E-Paper Panel (M5PaperS3).
 ///
 /// Tracks the raw gate/source driver signals (PWR, OE, SPV, CKV, SPH, LE, CL) and
-/// decodes 2-bit-per-pixel (4 pixels/byte) source-driver waveform rows pushed over
-/// the parallel LCD bus (`on_parallel_write`) or bit-banged GPIO edges, accumulating
-/// electrostatic ink charge into 16-level grayscale pixels.
+/// decodes 2-bit-per-pixel (4 pixels/byte) source-driver waveform rows with real
+/// frame-pass timing and 16-level electrostatic ink charge accumulation.
 pub struct Ed047tc1 {
     id: String,
     data_pins: [u8; 8],
@@ -21,9 +20,9 @@ pub struct Ed047tc1 {
     le: PinRef,
     cl: PinRef,
     fb: Framebuffer,
-    /// Per-pixel grayscale accumulator in [0..=255] (0=black, 255=white).
     ink_levels: Vec<u8>,
     pwr_on: bool,
+    pwr_on_ns: u64,
     oe_high: bool,
     spv_high: bool,
     ckv_high: bool,
@@ -32,6 +31,7 @@ pub struct Ed047tc1 {
     current_col_byte: usize,
     row_latch: Vec<u8>,
     frame_passes: u64,
+    frame_start_ns: u64,
 }
 
 impl Ed047tc1 {
@@ -50,7 +50,7 @@ impl Ed047tc1 {
         cl: PinRef,
     ) -> Self {
         let pixels = (width as usize) * (height as usize);
-        let row_bytes = (width as usize + 3) / 4;
+        let row_bytes = (width as usize).div_ceil(4);
         Self {
             id,
             data_pins,
@@ -64,6 +64,7 @@ impl Ed047tc1 {
             fb: Framebuffer::new(width, height, DisplayKind::EpdGray16, DisplayShape::Rect),
             ink_levels: vec![0xFF; pixels],
             pwr_on: false,
+            pwr_on_ns: 0,
             oe_high: false,
             spv_high: true,
             ckv_high: false,
@@ -72,17 +73,16 @@ impl Ed047tc1 {
             current_col_byte: 0,
             row_latch: vec![0u8; row_bytes],
             frame_passes: 0,
+            frame_start_ns: 0,
         }
     }
 
-    /// Apply one latched row of 2-bit-per-pixel EPD drive codes:
-    /// 0b00 = hold, 0b01 = darken (pull toward black), 0b10 = lighten (pull toward white), 0b11 = hold.
     fn apply_row_pulse(&mut self, row: usize) {
         if row >= self.fb.height as usize {
             return;
         }
         let w = self.fb.width as usize;
-        let step: u8 = 17; // 15 steps -> 255 (16 grayscale levels)
+        let step: u8 = 17; // 15 steps -> 16 grayscale levels
         for (byte_idx, &b) in self.row_latch.iter().enumerate() {
             for sub in 0..4 {
                 let x = byte_idx * 4 + sub;
@@ -102,9 +102,11 @@ impl Ed047tc1 {
         }
     }
 
-    fn flush_frame(&mut self) {
+    fn flush_frame(&mut self, sim_time_ns: u64) {
         self.frame_passes += 1;
-        self.fb.mark_refreshed();
+        let dur = sim_time_ns.saturating_sub(self.frame_start_ns);
+        self.fb.record_frame_at(sim_time_ns, dur);
+        self.frame_start_ns = sim_time_ns;
     }
 }
 
@@ -136,40 +138,45 @@ impl Peripheral for Ed047tc1 {
         }
     }
 
-    fn reset(&mut self, _sim_time_ns: u64, _actions: &mut Vec<PeripheralAction>) {
+    fn reset(&mut self, sim_time_ns: u64, _actions: &mut Vec<PeripheralAction>) {
         self.pwr_on = false;
         self.oe_high = false;
         self.current_row = 0;
         self.current_col_byte = 0;
+        self.frame_start_ns = sim_time_ns;
+        self.fb.busy = false;
     }
 
     fn on_gpio(
         &mut self,
         pin: u8,
         high: bool,
-        _sim_time_ns: u64,
+        sim_time_ns: u64,
         _actions: &mut Vec<PeripheralAction>,
     ) {
         if self.pwr == PinRef::Mcu(pin) {
-            if self.pwr_on && !high {
-                self.flush_frame();
+            if !self.pwr_on && high {
+                self.pwr_on_ns = sim_time_ns;
+                self.frame_start_ns = sim_time_ns;
+                self.fb.busy = true;
+            } else if self.pwr_on && !high {
+                self.fb.busy = false;
+                self.flush_frame(sim_time_ns);
             }
             self.pwr_on = high;
         } else if self.oe == PinRef::Mcu(pin) {
             self.oe_high = high;
         } else if self.spv == PinRef::Mcu(pin) {
             if self.spv_high && !high {
-                // Start of vertical frame scan
                 self.current_row = 0;
             }
             self.spv_high = high;
         } else if self.ckv == PinRef::Mcu(pin) {
             if !self.ckv_high && high && self.pwr_on {
-                // Rising edge of gate clock advances row
                 self.apply_row_pulse(self.current_row);
                 self.current_row += 1;
                 if self.current_row >= self.fb.height as usize {
-                    self.flush_frame();
+                    self.flush_frame(sim_time_ns);
                     self.current_row = 0;
                 }
             }
@@ -185,7 +192,7 @@ impl Peripheral for Ed047tc1 {
     fn on_parallel_write(
         &mut self,
         data: &[u8],
-        _sim_time_ns: u64,
+        sim_time_ns: u64,
         _actions: &mut Vec<PeripheralAction>,
     ) {
         for &b in data {
@@ -198,7 +205,7 @@ impl Peripheral for Ed047tc1 {
                 self.current_col_byte = 0;
                 self.current_row += 1;
                 if self.current_row >= self.fb.height as usize {
-                    self.flush_frame();
+                    self.flush_frame(sim_time_ns);
                     self.current_row = 0;
                 }
             }
@@ -211,12 +218,11 @@ impl Peripheral for Ed047tc1 {
         _sim_time_ns: u64,
         _actions: &mut Vec<PeripheralAction>,
     ) {
-        if let HostCommand::Custom { action, .. } = cmd {
-            if action == "clear" {
+        if let HostCommand::Custom { action, .. } = cmd
+            && action == "clear" {
                 self.ink_levels.fill(0xFF);
                 self.fb.clear(0xF2, 0xF1, 0xEA);
             }
-        }
     }
 
     fn framebuffer(&self) -> Option<&Framebuffer> {
@@ -236,6 +242,8 @@ impl Peripheral for Ed047tc1 {
                 "oe": self.oe_high,
                 "current_row": self.current_row,
                 "frame_passes": self.frame_passes,
+                "measured_fps": self.fb.measured_fps,
+                "last_refresh_ms": self.fb.last_refresh_duration_ns as f64 / 1_000_000.0,
                 "refresh_count": self.fb.refresh_count,
                 "generation": self.fb.generation,
             }),

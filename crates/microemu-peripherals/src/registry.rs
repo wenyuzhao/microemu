@@ -555,7 +555,7 @@ pub fn build_peripheral(cfg: &PeripheralConfig, buses: &BusMap) -> Result<Box<dy
             servos,
         } => {
             let u = get_uart(uart_bus)?;
-            Box::new(Scs0009Bus::new(id, u.tx, u.rx, power.clone(), servos))
+            Box::new(Scs0009Bus::new(id, u.tx, u.rx, u.baud, power.clone(), servos))
         }
         PeripheralSpec::Ws2812 { pin, count } => Box::new(Ws2812::new(id, *pin, *count)),
         PeripheralSpec::Lm3630a {

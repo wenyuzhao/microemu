@@ -298,7 +298,7 @@ impl CosimConnection {
         let mut len_buf = [0u8; 4];
         self.stream.read_exact(&mut len_buf).await?;
         let frame_len = u32::from_le_bytes(len_buf) as usize;
-        if frame_len > MAX_FRAME_BYTES || frame_len < 2 {
+        if !(2..=MAX_FRAME_BYTES).contains(&frame_len) {
             bail!("invalid cosim frame length: {frame_len}");
         }
         let mut buf = vec![0u8; frame_len];

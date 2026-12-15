@@ -1,5 +1,6 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -57,7 +58,7 @@ impl Spectra6Color {
     }
 }
 
-/// RGB888 display framebuffer with dirty generation tracking and PNG export.
+/// RGB888 display framebuffer with dirty generation tracking, physical refresh telemetry, and PNG export.
 #[derive(Debug, Clone)]
 pub struct Framebuffer {
     pub width: u32,
@@ -68,6 +69,14 @@ pub struct Framebuffer {
     pub rgb: Vec<u8>,
     pub generation: u64,
     pub refresh_count: u64,
+    pub busy: bool,
+    /// Progress of an in-flight physical refresh (`0.0..=1.0`, `1.0` when settled).
+    pub refresh_progress: f32,
+    /// Physical duration of the most recent (or active) refresh in nanoseconds.
+    pub last_refresh_duration_ns: u64,
+    /// Measured panel refresh rate in emulated time (frames per simulated second).
+    pub measured_fps: f32,
+    recent_frame_times_ns: VecDeque<u64>,
 }
 
 impl Framebuffer {
@@ -87,6 +96,11 @@ impl Framebuffer {
             rgb: vec![fill; (width as usize) * (height as usize) * 3],
             generation: 0,
             refresh_count: 0,
+            busy: false,
+            refresh_progress: 1.0,
+            last_refresh_duration_ns: 0,
+            measured_fps: 0.0,
+            recent_frame_times_ns: VecDeque::with_capacity(64),
         }
     }
 
@@ -102,7 +116,6 @@ impl Framebuffer {
 
     #[inline]
     pub fn set_pixel_gray(&mut self, x: u32, y: u32, luma: u8) {
-        // Warm e-paper tint for e-ink panels
         if matches!(
             self.kind,
             DisplayKind::EpdMono | DisplayKind::EpdGray4 | DisplayKind::EpdGray16
@@ -125,7 +138,7 @@ impl Framebuffer {
     }
 
     pub fn clear(&mut self, r: u8, g: u8, b: u8) {
-        for px in self.rgb.chunks_exact_mut(3) {
+        for px in self.rgb.as_chunks_mut::<3>().0 {
             px[0] = r;
             px[1] = g;
             px[2] = b;
@@ -136,6 +149,25 @@ impl Framebuffer {
     pub fn mark_refreshed(&mut self) {
         self.generation += 1;
         self.refresh_count += 1;
+    }
+
+    pub fn record_frame_at(&mut self, sim_time_ns: u64, duration_ns: u64) {
+        self.generation += 1;
+        self.refresh_count += 1;
+        self.last_refresh_duration_ns = duration_ns;
+        self.recent_frame_times_ns.push_back(sim_time_ns);
+        while self.recent_frame_times_ns.len() > 60 {
+            self.recent_frame_times_ns.pop_front();
+        }
+        if self.recent_frame_times_ns.len() >= 2 {
+            let first = *self.recent_frame_times_ns.front().unwrap();
+            let last = *self.recent_frame_times_ns.back().unwrap();
+            let span = last.saturating_sub(first);
+            if span > 0 {
+                let intervals = (self.recent_frame_times_ns.len() - 1) as f64;
+                self.measured_fps = (intervals * 1_000_000_000.0 / span as f64) as f32;
+            }
+        }
     }
 
     pub fn encode_png(&self) -> Result<Vec<u8>> {

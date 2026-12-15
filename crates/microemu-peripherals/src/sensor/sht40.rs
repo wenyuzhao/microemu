@@ -4,7 +4,15 @@ use microemu_core::{
 };
 use serde_json::json;
 
-/// Sensirion SHT40 Temperature & Humidity Sensor (0x44, CRC-8 poly 0x31, used in M5PaperColor).
+const MEAS_HIGH_NS: u64 = 8_300_000; // 8.3 ms (0xFD)
+const MEAS_MED_NS: u64 = 4_500_000;  // 4.5 ms (0xF6)
+const MEAS_LOW_NS: u64 = 1_600_000;  // 1.6 ms (0xE0)
+const SOFT_RESET_NS: u64 = 1_000_000; // 1.0 ms (0x94)
+
+/// Sensirion SHT40 Temperature & Humidity Sensor (0x44, CRC-8 poly 0x31, M5PaperColor).
+///
+/// Enforces real datasheet conversion durations (8.3 ms high / 4.5 ms med / 1.6 ms low):
+/// I2C reads attempted before `ready_at_ns` return NACK (`None`), matching real silicon.
 pub struct Sht40 {
     id: String,
     address: u8,
@@ -13,6 +21,7 @@ pub struct Sht40 {
     temp_c: f32,
     humidity_pct: f32,
     last_cmd: u8,
+    ready_at_ns: u64,
 }
 
 impl Sht40 {
@@ -32,6 +41,7 @@ impl Sht40 {
             temp_c,
             humidity_pct,
             last_cmd: 0xFD,
+            ready_at_ns: 0,
         }
     }
 
@@ -86,13 +96,26 @@ impl Peripheral for Sht40 {
         _actions: &mut Vec<PeripheralAction>,
     ) -> Option<Vec<u8>> {
         if !req.write.is_empty() {
-            self.last_cmd = req.write[0];
+            let cmd = req.write[0];
+            self.last_cmd = cmd;
+            let delay = match cmd {
+                0xFD => MEAS_HIGH_NS,
+                0xF6 => MEAS_MED_NS,
+                0xE0 => MEAS_LOW_NS,
+                0x94 => SOFT_RESET_NS,
+                0x39 | 0x32 | 0x2F | 0x24 | 0x1E | 0x15 => 100_000_000, // heater + measure
+                _ => 0,
+            };
+            self.ready_at_ns = req.sim_time_ns.saturating_add(delay);
         }
         if req.read_len == 0 {
             return Some(Vec::new());
         }
+        // Real SHT40 NACKs read requests while a measurement or soft reset is still in progress
+        if req.sim_time_ns < self.ready_at_ns {
+            return None;
+        }
         let resp = if self.last_cmd == 0x89 {
-            // Read serial number
             let s1 = [0x12, 0x34];
             let s2 = [0x56, 0x78];
             [s1[0], s1[1], Self::crc8(&s1), s2[0], s2[1], Self::crc8(&s2)]

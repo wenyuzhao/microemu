@@ -85,8 +85,8 @@ impl Peripheral for Es7210 {
     }
 
     fn tick(&mut self, sim_time_ns: u64, actions: &mut Vec<PeripheralAction>) {
-        if let Some(din) = self.data_in {
-            if self.active
+        if let Some(din) = self.data_in
+            && self.active
                 && !self.mic_buf.is_empty()
                 && sim_time_ns.saturating_sub(self.last_push_ns) >= 10_000_000
             {
@@ -101,7 +101,6 @@ impl Peripheral for Es7210 {
                     });
                 }
             }
-        }
     }
 
     fn on_i2c(

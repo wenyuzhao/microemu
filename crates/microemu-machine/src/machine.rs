@@ -13,6 +13,7 @@ use microemu_peripherals::build_peripheral;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
@@ -54,6 +55,9 @@ pub enum MachineCommand {
 struct SharedState {
     board: BoardConfig,
     sim_time_ns: u64,
+    last_ratio_wall: Instant,
+    last_ratio_sim_ns: u64,
+    realtime_ratio: f32,
     running: bool,
     peripherals: Vec<Box<dyn Peripheral>>,
     id_to_index: HashMap<String, usize>,
@@ -66,6 +70,24 @@ struct SharedState {
 }
 
 impl SharedState {
+    fn advance_sim_time(&mut self, sim_time_ns: u64) {
+        if sim_time_ns > self.sim_time_ns {
+            self.sim_time_ns = sim_time_ns;
+        }
+        let elapsed_wall_ns = self.last_ratio_wall.elapsed().as_nanos() as u64;
+        if elapsed_wall_ns >= 200_000_000 {
+            let delta_sim = self.sim_time_ns.saturating_sub(self.last_ratio_sim_ns);
+            let inst_ratio = delta_sim as f32 / elapsed_wall_ns as f32;
+            self.realtime_ratio = if self.realtime_ratio == 0.0 {
+                inst_ratio
+            } else {
+                self.realtime_ratio * 0.6 + inst_ratio * 0.4
+            };
+            self.last_ratio_wall = Instant::now();
+            self.last_ratio_sim_ns = self.sim_time_ns;
+        }
+    }
+
     fn push_log(&mut self, msg: String) {
         if self.event_log.len() >= 200 {
             self.event_log.pop_front();
@@ -130,24 +152,21 @@ impl SharedState {
                 }
                 _ => {
                     let sess = self.dvp_sessions.get(&src_idx).copied().unwrap_or(0);
-                    if let Some(proto_msg) = action_to_proto(&action, sess) {
-                        if let Some(tx) = self.outbound_tx.get(&src_idx) {
+                    if let Some(proto_msg) = action_to_proto(&action, sess)
+                        && let Some(tx) = self.outbound_tx.get(&src_idx) {
                             let _ = tx.send(proto_msg);
                         }
-                    }
                 }
             }
         }
     }
 
     fn primary_display_index(&self) -> Option<usize> {
-        if let Some(ref pid) = self.board.ui.primary_display {
-            if let Some(&idx) = self.id_to_index.get(pid) {
-                if self.peripherals[idx].framebuffer().is_some() {
+        if let Some(ref pid) = self.board.ui.primary_display
+            && let Some(&idx) = self.id_to_index.get(pid)
+                && self.peripherals[idx].framebuffer().is_some() {
                     return Some(idx);
                 }
-            }
-        }
         self.peripherals
             .iter()
             .position(|p| p.framebuffer().is_some())
@@ -168,6 +187,10 @@ impl SharedState {
                 rotation: self.board.ui.rotation,
                 generation: fb.generation,
                 refresh_count: fb.refresh_count,
+                busy: fb.busy,
+                refresh_progress: fb.refresh_progress,
+                last_refresh_ms: fb.last_refresh_duration_ns as f32 / 1_000_000.0,
+                measured_fps: fb.measured_fps,
             })
         });
         let peripherals = self.peripherals.iter().map(|p| p.snapshot()).collect();
@@ -176,6 +199,7 @@ impl SharedState {
             board: self.board.board.clone(),
             chip: self.board.soc.chip.clone(),
             sim_time_ns: self.sim_time_ns,
+            realtime_ratio: self.realtime_ratio,
             running: self.running,
             display,
             peripherals,
@@ -196,6 +220,13 @@ pub struct MachineHandle {
 impl MachineHandle {
     pub fn snapshot(&self) -> MachineSnapshot {
         self.state.lock().unwrap().snapshot()
+    }
+
+    pub fn primary_display_generation(&self) -> Option<u64> {
+        let guard = self.state.lock().unwrap();
+        let idx = guard.primary_display_index()?;
+        let fb = guard.peripherals[idx].framebuffer()?;
+        Some(fb.generation)
     }
 
     pub fn primary_frame_png(&self) -> Result<Option<(u64, Vec<u8>)>> {
@@ -276,6 +307,9 @@ impl Machine {
         let state = Arc::new(Mutex::new(SharedState {
             board,
             sim_time_ns: 0,
+            last_ratio_wall: Instant::now(),
+            last_ratio_sim_ns: 0,
+            realtime_ratio: 0.0,
             running: false,
             peripherals,
             id_to_index,
@@ -477,9 +511,7 @@ impl Machine {
 
                             {
                                 let mut guard = state_ref.lock().unwrap();
-                                if sim_time_ns > guard.sim_time_ns {
-                                    guard.sim_time_ns = sim_time_ns;
-                                }
+                                guard.advance_sim_time(sim_time_ns);
                                 let mut actions = Vec::new();
                                 match frame.message.payload {
                                     Some(Payload::ClockSync(_)) => {
@@ -501,11 +533,9 @@ impl Machine {
                                         );
                                     }
                                     Some(Payload::PwmState(pw)) => {
-                                        let freq_hz = if pw.period_ns > 0 {
-                                            (1_000_000_000u64 / pw.period_ns) as u32
-                                        } else {
-                                            0
-                                        };
+                                        let freq_hz = 1_000_000_000u64
+                                            .checked_div(pw.period_ns)
+                                            .unwrap_or(0) as u32;
                                         let duty = if pw.period_ns > 0 {
                                             (pw.high_ns as f64 / pw.period_ns as f64).clamp(0.0, 1.0) as f32
                                         } else {
@@ -610,12 +640,11 @@ impl Machine {
                                 guard.dispatch_actions(idx, actions);
                             }
 
-                            if let Some((corr, op, ack, data)) = reply {
-                                if let Err(e) = conn.send_bus_reply(corr, op, ack, data, sim_time_ns).await {
+                            if let Some((corr, op, ack, data)) = reply
+                                && let Err(e) = conn.send_bus_reply(corr, op, ack, data, sim_time_ns).await {
                                     warn!(peripheral = %name, "failed to send BusReply: {e}");
                                     break;
                                 }
-                            }
                         }
                     }
                 }
@@ -623,10 +652,15 @@ impl Machine {
             tasks.push(task);
         }
 
-        self.state.lock().unwrap().running = true;
+        {
+            let mut guard = self.state.lock().unwrap();
+            guard.running = true;
+            guard.last_ratio_wall = Instant::now();
+            guard.last_ratio_sim_ns = guard.sim_time_ns;
+        }
 
-        // Main command loop: deliver host UI/CLI commands and monitor child process exit.
-        let mut tick = tokio::time::interval(std::time::Duration::from_millis(100));
+        // Main command loop: deliver host UI/CLI commands, tick virtual-only peripherals, and monitor child exit.
+        let mut tick = tokio::time::interval(std::time::Duration::from_millis(50));
         loop {
             tokio::select! {
                 Some(cmd) = self.cmd_rx.recv() => {
@@ -643,12 +677,23 @@ impl Machine {
                     }
                 }
                 _ = tick.tick() => {
-                    if let Some(ref mut r) = self.runner {
-                        if let Ok(Some(status)) = r.try_wait() {
+                    {
+                        let mut guard = self.state.lock().unwrap();
+                        let now = guard.sim_time_ns;
+                        let count = guard.peripherals.len();
+                        for idx in 0..count {
+                            if !guard.outbound_tx.contains_key(&idx) {
+                                let mut actions = Vec::new();
+                                guard.peripherals[idx].tick(now, &mut actions);
+                                guard.dispatch_actions(idx, actions);
+                            }
+                        }
+                    }
+                    if let Some(ref mut r) = self.runner
+                        && let Ok(Some(status)) = r.try_wait() {
                             info!("esp-emu exited with status {status}");
                             break;
                         }
-                    }
                 }
             }
         }

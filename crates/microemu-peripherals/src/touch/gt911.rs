@@ -156,15 +156,13 @@ impl Peripheral for Gt911 {
     fn tick(&mut self, sim_time_ns: u64, actions: &mut Vec<PeripheralAction>) {
         let mut changed = false;
         for c in &mut self.contacts {
-            if c.active {
-                if let Some(t) = c.release_at_ns {
-                    if sim_time_ns >= t {
+            if c.active
+                && let Some(t) = c.release_at_ns
+                    && sim_time_ns >= t {
                         c.active = false;
                         c.release_at_ns = None;
                         changed = true;
                     }
-                }
-            }
         }
         if changed {
             self.buffer_ready = true;
