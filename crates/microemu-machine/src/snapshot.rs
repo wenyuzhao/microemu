@@ -1,3 +1,4 @@
+use crate::crash::CrashReport;
 use microemu_config::BoardMeta;
 use microemu_core::{DisplayKind, DisplayShape, PeripheralSnapshot};
 use serde::{Deserialize, Serialize};
@@ -35,6 +36,12 @@ pub struct MachineSnapshot {
     pub event_total_count: u64,
     #[serde(default)]
     pub uart_total_lines: u64,
+    #[serde(default)]
+    pub stderr_lines: Vec<String>,
+    #[serde(default)]
+    pub stderr_total_lines: u64,
+    #[serde(default)]
+    pub last_crash: Option<CrashReport>,
 }
 
 #[derive(Debug, Clone)]

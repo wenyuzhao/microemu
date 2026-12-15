@@ -1,0 +1,32 @@
+# Launch the microemu HTTP MCP server with Docker Compose:
+#   docker compose up --build -d
+#
+# Endpoints:
+#   - Streamable HTTP MCP: http://127.0.0.1:8090/mcp
+#   - Health check:        http://127.0.0.1:8090/health
+#
+# Mount a host firmware workspace into /workspace:
+#   MICROEMU_WORKSPACE=/path/to/project docker compose up --build -d
+
+services:
+  microemu-mcp:
+    build: .
+    command: ["mcp", "--transport", "http", "--bind", "0.0.0.0:8090", "--path", "/mcp"]
+    ports:
+      # HTTP MCP endpoint: http://127.0.0.1:8090/mcp
+      - "${MICROEMU_MCP_PORT:-8090}:8090"
+      # Optional Web UI when a session is launched with ui_addr: "0.0.0.0:8080"
+      - "${MICROEMU_UI_PORT:-8080}:8080"
+    environment:
+      - MICROEMU_BOARDS_DIR=/app/boards
+      - RUST_LOG=${RUST_LOG:-info}
+    volumes:
+      - ./boards:/app/boards:ro
+      - ${MICROEMU_WORKSPACE:-.}:/workspace
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8090/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped

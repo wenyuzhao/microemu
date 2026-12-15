@@ -340,10 +340,14 @@ async fn main() -> Result<()> {
                 }
             });
 
-            machine.run().await?;
+            let run_result = machine.run().await;
             if let Some(t) = ui_task {
                 t.abort();
             }
+            if let Some(report) = handle.last_crash() {
+                eprintln!("\n{}", report.formatted);
+            }
+            run_result?;
         }
         Commands::Mcp {
             transport,

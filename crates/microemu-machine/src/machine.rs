@@ -1,3 +1,4 @@
+use crate::crash::{CrashReport, analyze_crash, discover_sibling_elf};
 use crate::snapshot::{DisplayMeta, MachineSnapshot, Screenshot, ScreenshotOptions};
 use anyhow::{Context, Result, anyhow};
 use microemu_config::{BoardConfig, StorageConfig, validate_board};
@@ -11,10 +12,10 @@ use microemu_cosim::proto::emulator_message::Payload;
 use microemu_cosim::{ControlClient, CosimConnection, EspEmuRunner, build_claims};
 use microemu_peripherals::build_peripheral;
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
@@ -67,6 +68,11 @@ struct SharedState {
     event_total_count: u64,
     uart_lines: Arc<Mutex<VecDeque<String>>>,
     uart_total_lines: Arc<AtomicU64>,
+    stderr_lines: Arc<Mutex<VecDeque<String>>>,
+    stderr_total_lines: Arc<AtomicU64>,
+    elf_path: Option<PathBuf>,
+    last_crash: Option<CrashReport>,
+    last_exit_code: Option<i32>,
     /// Per-peripheral outbound action queues sent to each peripheral's `CosimConnection`.
     outbound_tx: HashMap<usize, mpsc::UnboundedSender<proto::EmulatorMessage>>,
     dvp_sessions: HashMap<usize, u32>,
@@ -213,6 +219,11 @@ impl SharedState {
             let total = self.uart_total_lines.load(Ordering::Acquire);
             (guard.iter().cloned().collect(), total)
         };
+        let (stderr_lines, stderr_total_lines) = {
+            let guard = self.stderr_lines.lock().unwrap();
+            let total = self.stderr_total_lines.load(Ordering::Acquire);
+            (guard.iter().cloned().collect(), total)
+        };
         MachineSnapshot {
             board: self.board.board.clone(),
             chip: self.board.soc.chip.clone(),
@@ -225,6 +236,9 @@ impl SharedState {
             uart_lines,
             event_total_count: self.event_total_count,
             uart_total_lines,
+            stderr_lines,
+            stderr_total_lines,
+            last_crash: self.last_crash.clone(),
         }
     }
 }
@@ -337,6 +351,73 @@ impl MachineHandle {
         }
         buf.push_back(line.into());
         uart_total.fetch_add(1, Ordering::Release);
+    }
+
+    /// Return `(total_pushed, lines)` for the `esp-emu` stderr ring buffer without cloning the full snapshot.
+    pub fn stderr_lines_window(&self) -> (u64, Vec<String>) {
+        let (stderr_buf, stderr_total) = {
+            let guard = self.state.lock().unwrap();
+            (
+                Arc::clone(&guard.stderr_lines),
+                Arc::clone(&guard.stderr_total_lines),
+            )
+        };
+        let buf = stderr_buf.lock().unwrap();
+        let total = stderr_total.load(Ordering::Acquire);
+        (total, buf.iter().cloned().collect())
+    }
+
+    /// Append a line into the stderr ring buffer using the same 2000-line cap and monotonic counter
+    /// as `EspEmuRunner` (useful for offline tests and synthetic stderr injection).
+    pub fn push_stderr_line(&self, line: impl Into<String>) {
+        let (stderr_buf, stderr_total) = {
+            let guard = self.state.lock().unwrap();
+            (
+                Arc::clone(&guard.stderr_lines),
+                Arc::clone(&guard.stderr_total_lines),
+            )
+        };
+        let mut buf = stderr_buf.lock().unwrap();
+        if buf.len() >= 2000 {
+            buf.pop_front();
+        }
+        buf.push_back(line.into());
+        stderr_total.fetch_add(1, Ordering::Release);
+    }
+
+    /// Return the configured or auto-discovered ELF path associated with this machine, if any.
+    pub fn elf_path(&self) -> Option<PathBuf> {
+        self.state.lock().unwrap().elf_path.clone()
+    }
+
+    /// Return the latest detected crash report (falling back to on-demand analysis if no crash
+    /// has been cached yet, e.g. for offline machines or freshly pushed UART/stderr lines).
+    pub fn last_crash(&self) -> Option<CrashReport> {
+        let cached = self.state.lock().unwrap().last_crash.clone();
+        if cached.is_some() {
+            return cached;
+        }
+        self.analyze_crash_with_elf(None)
+    }
+
+    /// Analyze captured UART/stderr output (and last exit code if exited) on demand, optionally
+    /// overriding the ELF path used for stack trace symbolization.
+    pub fn analyze_crash_with_elf(&self, elf_override: Option<&Path>) -> Option<CrashReport> {
+        let (uart_buf, stderr_buf, exit_code, sim_time_ns, stored_elf, stored_crash) = {
+            let guard = self.state.lock().unwrap();
+            (
+                Arc::clone(&guard.uart_lines),
+                Arc::clone(&guard.stderr_lines),
+                guard.last_exit_code,
+                guard.sim_time_ns,
+                guard.elf_path.clone(),
+                guard.last_crash.clone(),
+            )
+        };
+        let uart: Vec<String> = uart_buf.lock().unwrap().iter().cloned().collect();
+        let stderr: Vec<String> = stderr_buf.lock().unwrap().iter().cloned().collect();
+        let effective_elf = elf_override.or(stored_elf.as_deref());
+        analyze_crash(&uart, &stderr, exit_code, sim_time_ns, effective_elf).or(stored_crash)
     }
 
     pub fn primary_frame_png(&self) -> Result<Option<(u64, Vec<u8>)>> {
@@ -501,6 +582,8 @@ impl Machine {
 
         let uart_lines = Arc::new(Mutex::new(VecDeque::with_capacity(512)));
         let uart_total_lines = Arc::new(AtomicU64::new(0));
+        let stderr_lines = Arc::new(Mutex::new(VecDeque::with_capacity(512)));
+        let stderr_total_lines = Arc::new(AtomicU64::new(0));
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let state = Arc::new(Mutex::new(SharedState {
             board,
@@ -516,6 +599,11 @@ impl Machine {
             event_total_count: 0,
             uart_lines,
             uart_total_lines,
+            stderr_lines,
+            stderr_total_lines,
+            elf_path: None,
+            last_crash: None,
+            last_exit_code: None,
             outbound_tx: HashMap::new(),
             dvp_sessions: HashMap::new(),
         }));
@@ -543,6 +631,26 @@ impl Machine {
     ) -> Result<Self> {
         let mut machine = Self::build_offline(board.clone(), cpus)?;
         let backend = cpus.get(&board.soc.chip)?;
+
+        let effective_elf = if opts.elf.is_some() {
+            opts.elf.clone()
+        } else if let Some(ref fw) = opts.firmware {
+            let discovered = discover_sibling_elf(fw);
+            if let Some(ref p) = discovered {
+                info!(
+                    firmware = %fw.display(),
+                    elf = %p.display(),
+                    "auto-discovered sibling ELF for crash symbolization"
+                );
+            }
+            discovered
+        } else {
+            None
+        };
+        {
+            let mut guard = machine.state.lock().unwrap();
+            guard.elf_path = effective_elf.clone();
+        }
 
         let runner = if opts.external_cosim_only {
             None
@@ -579,7 +687,7 @@ impl Machine {
             let spec = EmulatorLaunchSpec {
                 esp_emu_bin: opts.esp_emu_bin.clone(),
                 firmware,
-                elf: opts.elf.clone(),
+                elf: effective_elf.clone(),
                 efuse: opts.efuse.clone(),
                 psram_mb: board.soc.psram_mb,
                 psram_mode: board.soc.psram_mode,
@@ -612,6 +720,8 @@ impl Machine {
                 let mut guard = machine.state.lock().unwrap();
                 guard.uart_lines = Arc::clone(&r.uart_lines);
                 guard.uart_total_lines = Arc::clone(&r.uart_total_lines);
+                guard.stderr_lines = Arc::clone(&r.stderr_lines);
+                guard.stderr_total_lines = Arc::clone(&r.stderr_total_lines);
             }
             Some(r)
         };
@@ -863,8 +973,12 @@ impl Machine {
             guard.last_ratio_sim_ns = guard.sim_time_ns;
         }
 
-        // Main command loop: deliver host UI/CLI commands, tick virtual-only peripherals, and monitor child exit.
-        let mut tick = tokio::time::interval(std::time::Duration::from_millis(50));
+        // Main command loop: deliver host UI/CLI commands, tick virtual-only peripherals,
+        // inspect streaming UART/stderr for crash signatures, and monitor child exit.
+        let mut tick = tokio::time::interval(Duration::from_millis(50));
+        let mut last_checked_uart_total: u64 = 0;
+        let mut last_checked_stderr_total: u64 = 0;
+        let mut child_exited = false;
         loop {
             tokio::select! {
                 Some(cmd) = self.cmd_rx.recv() => {
@@ -881,7 +995,7 @@ impl Machine {
                     }
                 }
                 _ = tick.tick() => {
-                    {
+                    let (uart_buf, uart_total_atom, stderr_buf, stderr_total_atom, now, elf_path) = {
                         let mut guard = self.state.lock().unwrap();
                         let now = guard.sim_time_ns;
                         let count = guard.peripherals.len();
@@ -892,12 +1006,95 @@ impl Machine {
                                 guard.dispatch_actions(idx, actions);
                             }
                         }
-                    }
-                    if let Some(ref mut r) = self.runner
-                        && let Ok(Some(status)) = r.try_wait() {
-                            info!("esp-emu exited with status {status}");
-                            break;
+                        (
+                            Arc::clone(&guard.uart_lines),
+                            Arc::clone(&guard.uart_total_lines),
+                            Arc::clone(&guard.stderr_lines),
+                            Arc::clone(&guard.stderr_total_lines),
+                            now,
+                            guard.elf_path.clone(),
+                        )
+                    };
+
+                    let cur_uart_total = uart_total_atom.load(Ordering::Acquire);
+                    let cur_stderr_total = stderr_total_atom.load(Ordering::Acquire);
+                    if cur_uart_total != last_checked_uart_total
+                        || cur_stderr_total != last_checked_stderr_total
+                    {
+                        last_checked_uart_total = cur_uart_total;
+                        last_checked_stderr_total = cur_stderr_total;
+                        let uart_lines: Vec<String> =
+                            uart_buf.lock().unwrap().iter().cloned().collect();
+                        let stderr_lines: Vec<String> =
+                            stderr_buf.lock().unwrap().iter().cloned().collect();
+                        if let Some(report) = analyze_crash(
+                            &uart_lines,
+                            &stderr_lines,
+                            None,
+                            now,
+                            elf_path.as_deref(),
+                        ) {
+                            let mut guard = self.state.lock().unwrap();
+                            let reason_changed = guard
+                                .last_crash
+                                .as_ref()
+                                .is_none_or(|prev| prev.reason != report.reason);
+                            let should_update = reason_changed
+                                || guard.last_crash.as_ref().is_none_or(|prev| {
+                                    report.frames.len() > prev.frames.len()
+                                        || report.raw_backtrace_lines.len()
+                                            > prev.raw_backtrace_lines.len()
+                                });
+                            if should_update {
+                                if reason_changed {
+                                    guard.push_log(format!("[crash] {}", report.reason));
+                                }
+                                guard.last_crash = Some(report);
+                            }
                         }
+                    }
+
+                    if let Some(ref mut r) = self.runner
+                        && let Ok(Some(status)) = r.try_wait()
+                    {
+                        child_exited = true;
+                        info!("esp-emu exited with status {status}");
+                        r.drain_output(Duration::from_millis(250)).await;
+
+                        let uart_lines: Vec<String> =
+                            uart_buf.lock().unwrap().iter().cloned().collect();
+                        let stderr_lines: Vec<String> =
+                            stderr_buf.lock().unwrap().iter().cloned().collect();
+                        let exit_code = status.code();
+                        let sim_time_ns = self.state.lock().unwrap().sim_time_ns;
+
+                        let report = analyze_crash(
+                            &uart_lines,
+                            &stderr_lines,
+                            exit_code,
+                            sim_time_ns,
+                            elf_path.as_deref(),
+                        );
+                        {
+                            let mut guard = self.state.lock().unwrap();
+                            guard.last_exit_code = exit_code;
+                            if let Some(ref rep) = report {
+                                let already_logged = guard
+                                    .last_crash
+                                    .as_ref()
+                                    .is_some_and(|prev| prev.reason == rep.reason);
+                                if !already_logged {
+                                    guard.push_log(format!("[crash] {}", rep.reason));
+                                }
+                                guard.last_crash = Some(rep.clone());
+                            }
+                        }
+                        if let Some(rep) = report {
+                            warn!("
+{}", rep.formatted);
+                        }
+                        break;
+                    }
                 }
             }
         }
@@ -906,7 +1103,9 @@ impl Machine {
         for t in tasks {
             t.abort();
         }
-        if let Some(ref mut r) = self.runner {
+        if !child_exited
+            && let Some(ref mut r) = self.runner
+        {
             r.stop().await;
         }
         Ok(())

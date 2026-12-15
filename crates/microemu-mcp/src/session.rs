@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, anyhow, bail};
 use microemu_config::{BoardConfig, discover_boards, load_board_file, parse_board_toml};
 use microemu_core::{CpuBackendRegistry, HostCommand};
-use microemu_machine::{Machine, MachineHandle, MachineLaunchOptions};
+use microemu_machine::{CrashReport, Machine, MachineHandle, MachineLaunchOptions};
 use microemu_ui::serve_ui_on_listener;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -91,6 +91,11 @@ pub struct SessionSummary {
     pub firmware: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub elf: Option<String>,
+    pub crashed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crash_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crash_summary: Option<String>,
 }
 
 /// Snapshot handle returned for operating on a specific session without holding the manager lock.
@@ -100,12 +105,22 @@ pub struct SessionContext {
     pub handle: MachineHandle,
     offline_machine: Option<Arc<StdMutex<Machine>>>,
     status: Arc<StdMutex<SessionStatus>>,
+    last_crash: Arc<StdMutex<Option<CrashReport>>>,
 }
 
 impl SessionContext {
     /// Current lifecycle status of this session.
     pub fn status(&self) -> SessionStatus {
         self.status.lock().unwrap().clone()
+    }
+
+    /// Return the latest crash report captured for this session (or analyze on demand).
+    pub fn last_crash(&self) -> Option<CrashReport> {
+        self.last_crash
+            .lock()
+            .unwrap()
+            .clone()
+            .or_else(|| self.handle.last_crash())
     }
 
     /// Deliver a `HostCommand` to a peripheral, applying synchronously for offline sessions
@@ -138,6 +153,7 @@ struct SessionEntry {
     firmware: Option<String>,
     elf: Option<String>,
     status: Arc<StdMutex<SessionStatus>>,
+    last_crash: Arc<StdMutex<Option<CrashReport>>>,
     run_task: Option<JoinHandle<()>>,
     ui_task: Option<JoinHandle<()>>,
 }
@@ -146,6 +162,12 @@ impl SessionEntry {
     fn summary(&self, active_id: Option<&str>) -> SessionSummary {
         let status = self.status.lock().unwrap().clone();
         let offline = self.offline_machine.is_some();
+        let crash = self
+            .last_crash
+            .lock()
+            .unwrap()
+            .clone()
+            .or_else(|| self.handle.last_crash());
         SessionSummary {
             session_id: self.id.clone(),
             active: active_id == Some(self.id.as_str()),
@@ -161,6 +183,9 @@ impl SessionEntry {
             ui_url: self.ui_url.clone(),
             firmware: self.firmware.clone(),
             elf: self.elf.clone(),
+            crashed: crash.is_some(),
+            crash_reason: crash.as_ref().map(|c| c.reason.clone()),
+            crash_summary: crash.as_ref().map(|c| c.formatted.clone()),
         }
     }
 }
@@ -461,10 +486,22 @@ impl SessionManager {
         };
 
         let status = Arc::new(StdMutex::new(SessionStatus::Running));
+        let last_crash = Arc::new(StdMutex::new(None));
         let status_bg = Arc::clone(&status);
+        let crash_bg = Arc::clone(&last_crash);
+        let handle_bg = handle.clone();
         let sid_bg = session_id.clone();
         let run_task = tokio::spawn(async move {
-            match machine.run().await {
+            let run_res = machine.run().await;
+            if let Some(report) = handle_bg.last_crash() {
+                warn!(
+                    session_id = %sid_bg,
+                    reason = %report.reason,
+                    "captured firmware crash report on session exit"
+                );
+                *crash_bg.lock().unwrap() = Some(report);
+            }
+            match run_res {
                 Ok(()) => {
                     info!(session_id = %sid_bg, "machine session exited cleanly");
                     *status_bg.lock().unwrap() = SessionStatus::Exited;
@@ -478,6 +515,10 @@ impl SessionManager {
             }
         });
 
+        let resolved_elf = req
+            .elf
+            .or_else(|| handle.elf_path().map(|p| p.display().to_string()));
+
         let entry = SessionEntry {
             id: session_id.clone(),
             board_id,
@@ -490,8 +531,9 @@ impl SessionManager {
             gdb_port,
             ui_url,
             firmware: req.firmware,
-            elf: req.elf,
+            elf: resolved_elf,
             status,
+            last_crash,
             run_task: Some(run_task),
             ui_task,
         };
@@ -552,6 +594,7 @@ impl SessionManager {
             firmware: None,
             elf: None,
             status: Arc::new(StdMutex::new(SessionStatus::Offline)),
+            last_crash: Arc::new(StdMutex::new(None)),
             run_task: None,
             ui_task: None,
         };
@@ -593,6 +636,7 @@ impl SessionManager {
             handle: entry.handle.clone(),
             offline_machine: entry.offline_machine.clone(),
             status: Arc::clone(&entry.status),
+            last_crash: Arc::clone(&entry.last_crash),
         })
     }
 

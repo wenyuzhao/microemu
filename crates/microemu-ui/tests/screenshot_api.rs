@@ -273,3 +273,51 @@ async fn screenshot_endpoints_and_ui_button() {
 
     server_task.abort();
 }
+
+#[tokio::test]
+async fn crash_api_reports_no_crash_and_detected_crash() {
+    let cpus = CpuBackendRegistry::with_builtins();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../boards")
+        .join("m5stopwatch.toml");
+    let board = load_board_file(&path).expect("load board toml");
+    let machine = Machine::build_offline(board, &cpus).expect("build offline machine");
+    let handle = machine.handle();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("local_addr");
+    let ui_handle = handle.clone();
+    let server_task = tokio::spawn(async move {
+        let _keep_machine = machine;
+        let _ = serve_ui_on_listener(listener, ui_handle).await;
+    });
+
+    // 1. Before any crash -> crashed=false, crash=null
+    let resp0 = http_request(addr, "GET", "/api/crash", None, b"").await;
+    assert_eq!(resp0.status, 200);
+    let val0: serde_json::Value = serde_json::from_slice(&resp0.body).expect("valid json");
+    assert_eq!(val0["crashed"], false);
+    assert!(val0["crash"].is_null());
+
+    // 2. Inject Guru Meditation + Backtrace -> crashed=true, crash object populated
+    handle.push_uart_line(
+        "Guru Meditation Error: Core  0 panic'ed (LoadProhibited). Exception was unhandled.",
+    );
+    handle.push_uart_line("PC      : 0x42001234  EXCVADDR: 0x00000000");
+    handle.push_uart_line("Backtrace: 0x42001234:0x3fc91000 0x42001300:0x3fc91020");
+
+    let resp1 = http_request(addr, "GET", "/api/crash", None, b"").await;
+    assert_eq!(resp1.status, 200);
+    let val1: serde_json::Value = serde_json::from_slice(&resp1.body).expect("valid json");
+    assert_eq!(val1["crashed"], true);
+    assert!(
+        val1["crash"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("LoadProhibited")
+    );
+    assert_eq!(val1["crash"]["pc"], "0x42001234");
+    assert_eq!(val1["crash"]["frames"].as_array().unwrap().len(), 2);
+
+    server_task.abort();
+}

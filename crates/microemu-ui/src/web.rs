@@ -349,6 +349,27 @@ async fn api_command(
     }
 }
 
+async fn api_crash(State(handle): State<MachineHandle>) -> Response {
+    match handle.last_crash() {
+        Some(crash) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "crashed": true,
+                "crash": crash,
+            })),
+        )
+            .into_response(),
+        None => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "crashed": false,
+                "crash": serde_json::Value::Null,
+            })),
+        )
+            .into_response(),
+    }
+}
+
 async fn api_reset(
     State(handle): State<MachineHandle>,
     Json(req): Json<ResetRequest>,
@@ -429,6 +450,7 @@ pub fn build_router(handle: MachineHandle) -> Router {
         .route("/", get(index))
         .route("/ws", get(ws_stream))
         .route("/api/state", get(api_state))
+        .route("/api/crash", get(api_crash))
         .route("/api/frame.png", get(api_frame_png))
         .route(
             "/api/screenshot",

@@ -1,0 +1,14 @@
+target/
+.git/
+.gitignore
+*.log
+*.tmp
+*.swp
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+TODO.md
+Dockerfile
+compose.yaml
+.dockerignore

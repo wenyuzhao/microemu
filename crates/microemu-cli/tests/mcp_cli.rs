@@ -128,7 +128,7 @@ fn cli_mcp_stdio_pure_jsonrpc_stdout() {
     assert_eq!(responses[0]["id"], 1);
     assert_eq!(responses[0]["result"]["protocolVersion"], "2025-03-26");
     assert_eq!(responses[1]["id"], 2);
-    assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 19);
+    assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 20);
     assert_eq!(responses[2]["id"], 3);
     assert!(
         responses[2]["result"]["content"][0]["text"]

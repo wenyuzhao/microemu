@@ -8,7 +8,7 @@ use microemu_core::{CpuBackendRegistry, HostCommand};
 use microemu_machine::{Machine, ScreenshotOptions};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const MAX_WAIT_TIMEOUT_MS: u64 = 60_000;
@@ -62,7 +62,7 @@ pub enum ToolDispatchError {
     UnknownTool(String),
 }
 
-/// Return the MCP `tools/list` definitions for all 19 tools.
+/// Return the MCP `tools/list` definitions for all 20 tools.
 pub fn tool_definitions() -> Vec<Value> {
     vec![
         json!({
@@ -341,6 +341,36 @@ pub fn tool_definitions() -> Vec<Value> {
                         "type": "integer",
                         "minimum": 0,
                         "description": "Number of recent event lines to include when include_events=true (default: 50)."
+                    },
+                    "include_stderr": {
+                        "type": "boolean",
+                        "description": "Include recent esp-emu stderr lines (default: false)."
+                    },
+                    "stderr_tail": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Number of recent stderr lines to include when include_stderr=true (default: 50)."
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "get_crash_report",
+            "description": "Inspect the latest detected ESP32 firmware crash report (Guru Meditation Error, abort, assert, watchdog, stack canary, or unexpected esp-emu exit), including registers and ELF/DWARF-symbolized stack trace.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session_id": {
+                        "type": "string",
+                        "description": "Optional session ID (defaults to active session)."
+                    },
+                    "elf": {
+                        "type": "string",
+                        "description": "Optional path to an application ELF binary to (re-)symbolize stack trace addresses on demand."
+                    },
+                    "include_logs": {
+                        "type": "boolean",
+                        "description": "Include recent UART and stderr tail lines in the crash report (default: true)."
                     }
                 }
             }
@@ -610,6 +640,7 @@ pub async fn call_tool(
         "control_command" => tool_control_command(sessions, args).await,
         "screenshot" => tool_screenshot(sessions, args).await,
         "get_state" => tool_get_state(sessions, args).await,
+        "get_crash_report" => tool_get_crash_report(sessions, args).await,
         "get_uart_logs" => tool_get_logs(sessions, args, LogKind::Uart).await,
         "get_event_logs" => tool_get_logs(sessions, args, LogKind::Event).await,
         "wait_for_uart" => tool_wait_for_uart(sessions, args).await,
@@ -940,8 +971,10 @@ struct GetStateArgs {
     peripheral_id: Option<String>,
     include_uart: bool,
     include_events: bool,
+    include_stderr: bool,
     uart_tail: Option<usize>,
     event_tail: Option<usize>,
+    stderr_tail: Option<usize>,
 }
 
 async fn tool_get_state(sessions: &SessionManager, args: Value) -> Result<ToolCallOutcome> {
@@ -968,6 +1001,8 @@ async fn tool_get_state(sessions: &SessionManager, args: Value) -> Result<ToolCa
 
     let uart_len = snap.uart_lines.len();
     let event_len = snap.event_log.len();
+    let stderr_len = snap.stderr_lines.len();
+    let last_crash = snap.last_crash.or_else(|| ctx.last_crash());
 
     let mut out = json!({
         "session_id": ctx.session_id,
@@ -980,6 +1015,8 @@ async fn tool_get_state(sessions: &SessionManager, args: Value) -> Result<ToolCa
         "peripherals": peripherals,
         "uart_total_lines": snap.uart_total_lines,
         "event_total_lines": snap.event_total_count,
+        "stderr_total_lines": snap.stderr_total_lines,
+        "last_crash": last_crash,
     });
 
     if parsed.include_uart {
@@ -992,8 +1029,54 @@ async fn tool_get_state(sessions: &SessionManager, args: Value) -> Result<ToolCa
         let start = event_len.saturating_sub(tail);
         out["event_log"] = json!(&snap.event_log[start..]);
     }
+    if parsed.include_stderr {
+        let tail = parsed.stderr_tail.unwrap_or(50);
+        let start = stderr_len.saturating_sub(tail);
+        out["stderr_lines"] = json!(&snap.stderr_lines[start..]);
+    }
 
     Ok(ToolCallOutcome::json_pretty(&out))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct GetCrashReportArgs {
+    session_id: Option<String>,
+    elf: Option<String>,
+    include_logs: Option<bool>,
+}
+
+async fn tool_get_crash_report(sessions: &SessionManager, args: Value) -> Result<ToolCallOutcome> {
+    let parsed: GetCrashReportArgs = parse_args(args)?;
+    let ctx = sessions.get_session(parsed.session_id.as_deref()).await?;
+
+    let elf_override = parsed
+        .elf
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut crash = match elf_override {
+        Some(elf) => ctx
+            .handle
+            .analyze_crash_with_elf(Some(Path::new(elf)))
+            .or_else(|| ctx.last_crash()),
+        None => ctx.last_crash(),
+    };
+
+    if !parsed.include_logs.unwrap_or(true)
+        && let Some(ref mut report) = crash
+    {
+        report.uart_tail.clear();
+        report.stderr_tail.clear();
+    }
+
+    Ok(ToolCallOutcome::json_pretty(&json!({
+        "crashed": crash.is_some(),
+        "session_id": ctx.session_id,
+        "status": ctx.status(),
+        "crash": crash,
+    })))
 }
 
 #[derive(Clone, Copy)]
@@ -1137,6 +1220,7 @@ async fn tool_wait_for_uart(sessions: &SessionManager, args: Value) -> Result<To
         let status = ctx.status();
         if matches!(status, SessionStatus::Exited | SessionStatus::Failed { .. }) {
             let tail_start = lines.len().saturating_sub(20);
+            let crash = ctx.last_crash();
             return Ok(ToolCallOutcome::json_pretty(&json!({
                 "matched": false,
                 "session_exited": true,
@@ -1151,6 +1235,7 @@ async fn tool_wait_for_uart(sessions: &SessionManager, args: Value) -> Result<To
                 "next_line": total_pushed,
                 "elapsed_ms": started.elapsed().as_millis() as u64,
                 "recent_lines": &lines[tail_start..],
+                "crash": crash,
             })));
         }
 
@@ -1236,6 +1321,7 @@ async fn tool_wait_for_display(sessions: &SessionManager, args: Value) -> Result
 
         let status = ctx.status();
         if matches!(status, SessionStatus::Exited | SessionStatus::Failed { .. }) {
+            let crash = ctx.last_crash();
             return Ok(ToolCallOutcome::json_pretty(&json!({
                 "satisfied": false,
                 "session_exited": true,
@@ -1248,6 +1334,7 @@ async fn tool_wait_for_display(sessions: &SessionManager, args: Value) -> Result
                 "sim_time_ns": sim_time_ns,
                 "target_generation": target_gen,
                 "elapsed_ms": started.elapsed().as_millis() as u64,
+                "crash": crash,
             })));
         }
 

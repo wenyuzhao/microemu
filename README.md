@@ -83,3 +83,17 @@ microemu
   microemu mcp --print-skill
   microemu mcp --export-skill ~/.agents/skills/microemu
   ```
+
+### Docker Compose
+
+Build and launch the HTTP MCP server (with `esp-emu` bundled) using [`compose.yaml`](compose.yaml):
+
+```sh
+docker compose up --build -d
+```
+
+- **Streamable HTTP MCP endpoint:** `http://127.0.0.1:8090/mcp` (health check: `http://127.0.0.1:8090/health`)
+- **Mount a host firmware workspace into `/workspace`:**
+  ```sh
+  MICROEMU_WORKSPACE=/path/to/project docker compose up --build -d
+  ```

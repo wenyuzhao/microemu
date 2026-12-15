@@ -335,7 +335,7 @@ address = 0x68
 
     // 3. tools/list
     let tools = by_id(3)["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 19);
+    assert_eq!(tools.len(), 20);
     let tool_names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     for expected in [
         "get_skill",
@@ -350,6 +350,7 @@ address = 0x68
         "control_command",
         "screenshot",
         "get_state",
+        "get_crash_report",
         "get_uart_logs",
         "get_event_logs",
         "wait_for_uart",
@@ -1050,4 +1051,173 @@ async fn jsonrpc_missing_method_and_response_objects_and_duplicate_session_id() 
         dup_err.to_string().contains("already exists"),
         "unexpected duplicate session error: {dup_err}"
     );
+}
+
+#[inline(never)]
+fn mcp_crash_symbolize_target(v: u64) -> u64 {
+    std::hint::black_box(v.wrapping_add(42))
+}
+
+fn mcp_runtime_addr_to_elf_vma(exe: &Path, runtime_addr: u64) -> u64 {
+    let header = std::fs::read(exe).expect("read current_exe");
+    let e_type = u16::from_le_bytes([header[16], header[17]]);
+    if e_type != 3 {
+        return runtime_addr;
+    }
+    let canon = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+    let canon_str = canon.to_string_lossy();
+    let maps = std::fs::read_to_string("/proc/self/maps").expect("read /proc/self/maps");
+    for line in maps.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(range) = parts.next() else { continue };
+        let _perms = parts.next();
+        let Some(offset_hex) = parts.next() else { continue };
+        let _dev = parts.next();
+        let _inode = parts.next();
+        let path = parts.collect::<Vec<_>>().join(" ");
+        if offset_hex == "00000000" && path == canon_str {
+            let start_hex = range.split('-').next().unwrap();
+            let base = u64::from_str_radix(start_hex, 16).expect("parse map base");
+            return runtime_addr.checked_sub(base).expect("addr >= pie base");
+        }
+    }
+    panic!("could not find PIE base in /proc/self/maps");
+}
+
+#[tokio::test]
+async fn get_crash_report_resymbolize_and_session_summary_crash_fields() {
+    let server = Arc::new(McpServer::new(McpServerConfig {
+        boards_dir: workspace_boards_dir(),
+        esp_emu_bin: PathBuf::from("esp-emu"),
+        default_ui_addr: None,
+    }));
+
+    let machine = build_offline_stopwatch();
+    let handle = machine.handle();
+    server
+        .attach_offline_session(Some("crash-watch".to_string()), machine)
+        .await
+        .expect("attach crash-watch");
+
+    // 1. Before crash -> crashed=false, crash=null
+    let r0 = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "get_crash_report",
+                "arguments": { "session_id": "crash-watch" }
+            }
+        }))
+        .await
+        .expect("reply 1");
+    let b0: Value = serde_json::from_str(r0["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(b0["crashed"], false);
+    assert!(b0["crash"].is_null());
+
+    // 2. Push Guru Meditation + Backtrace pointing to real function in current_exe + stderr line
+    assert_eq!(mcp_crash_symbolize_target(8), 50);
+    let exe = std::env::current_exe().expect("current_exe");
+    let vma = mcp_runtime_addr_to_elf_vma(&exe, mcp_crash_symbolize_target as *const () as usize as u64);
+
+    handle.push_uart_line(
+        "Guru Meditation Error: Core  0 panic'ed (LoadProhibited). Exception was unhandled.",
+    );
+    handle.push_uart_line(format!("PC      : 0x{vma:x}  EXCVADDR: 0x00000000"));
+    handle.push_uart_line(format!("Backtrace: 0x{vma:x}:0x3fc91000"));
+    handle.push_stderr_line("esp-emu: panic intercepted on core 0");
+
+    // 3. get_crash_report without ELF -> detects crash, unsymbolized, includes logs
+    let r1 = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "get_crash_report",
+                "arguments": { "session_id": "crash-watch" }
+            }
+        }))
+        .await
+        .expect("reply 2");
+    let b1: Value = serde_json::from_str(r1["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(b1["crashed"], true);
+    assert_eq!(b1["crash"]["symbolized"], false);
+    assert!(b1["crash"]["reason"].as_str().unwrap().contains("LoadProhibited"));
+    assert!(!b1["crash"]["uart_tail"].as_array().unwrap().is_empty());
+    assert!(!b1["crash"]["stderr_tail"].as_array().unwrap().is_empty());
+
+    // 4. get_crash_report with elf override & include_logs=false -> symbolized with real file:line and empty tails
+    let r2 = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "get_crash_report",
+                "arguments": {
+                    "session_id": "crash-watch",
+                    "elf": exe.to_string_lossy(),
+                    "include_logs": false
+                }
+            }
+        }))
+        .await
+        .expect("reply 3");
+    let b2: Value = serde_json::from_str(r2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(b2["crashed"], true);
+    assert_eq!(b2["crash"]["symbolized"], true);
+    assert!(b2["crash"]["uart_tail"].as_array().unwrap().is_empty());
+    assert!(b2["crash"]["stderr_tail"].as_array().unwrap().is_empty());
+    let formatted = b2["crash"]["formatted"].as_str().unwrap();
+    assert!(
+        formatted.contains("mcp_crash_symbolize_target"),
+        "expected symbolized function in formatted trace:\n{formatted}"
+    );
+    assert!(
+        formatted.contains("mcp_server.rs:"),
+        "expected source file:line in formatted trace:\n{formatted}"
+    );
+
+    // 5. list_sessions includes crashed, crash_reason, crash_summary
+    let r3 = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": { "name": "list_sessions", "arguments": {} }
+        }))
+        .await
+        .expect("reply 4");
+    let b3: Value = serde_json::from_str(r3["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let sess = &b3["sessions"][0];
+    assert_eq!(sess["crashed"], true);
+    assert!(sess["crash_reason"].as_str().unwrap().contains("LoadProhibited"));
+    assert!(sess["crash_summary"].as_str().unwrap().contains("=== CRASH REPORT ==="));
+
+    // 6. get_state with include_stderr=true includes stderr_lines and last_crash
+    let r4 = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "get_state",
+                "arguments": {
+                    "session_id": "crash-watch",
+                    "include_stderr": true,
+                    "stderr_tail": 10
+                }
+            }
+        }))
+        .await
+        .expect("reply 5");
+    let b4: Value = serde_json::from_str(r4["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(b4["stderr_total_lines"], 1);
+    assert_eq!(
+        b4["stderr_lines"].as_array().unwrap()[0],
+        "esp-emu: panic intercepted on core 0"
+    );
+    assert!(b4["last_crash"].is_object());
 }

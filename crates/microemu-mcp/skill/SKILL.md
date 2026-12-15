@@ -25,7 +25,7 @@ Use this end-to-end loop when testing or debugging ESP32 firmware:
 |---|---|
 | **Skill & Discovery** | `get_skill` (`section`: `"all" \| "overview" \| "configure" \| "run" \| "debug"`), `list_boards`, `list_cpus`, `inspect_board`, `validate_board_config` |
 | **Session Lifecycle** | `start_machine`, `list_sessions`, `reset_machine`, `control_command`, `stop_machine` |
-| **Inspection & Sync** | `screenshot`, `wait_for_display`, `get_state`, `get_uart_logs`, `get_event_logs`, `wait_for_uart` |
+| **Inspection & Sync** | `screenshot`, `wait_for_display`, `get_state`, `get_crash_report`, `get_uart_logs`, `get_event_logs`, `wait_for_uart` |
 | **Inputs & Peripherals** | `touch`, `button`, `send_peripheral_command` |
 
 Useful MCP resources: `skill://microemu/SKILL.md`, `microemu://boards`, `microemu://sessions`, `microemu://session/active/state`, and `microemu://session/active/screenshot.png`.
@@ -230,7 +230,7 @@ Call `start_machine` (ports for `cosim_tcp`, `control_tcp`, and `gdb_port: 0` ar
   ```json
   { "pattern": "app_main", "timeout_ms": 10000 }
   ```
-  On match, `wait_for_uart` returns `matched_line_index` and `next_line` (`matched_line_index + 1`). Pass `next_line` as `since_line` in follow-up calls so chained waits never skip lines. If the session exits or fails while waiting, `wait_for_uart` returns immediately with `"session_exited": true`.
+  On match, `wait_for_uart` returns `matched_line_index` and `next_line` (`matched_line_index + 1`). Pass `next_line` as `since_line` in follow-up calls so chained waits never skip lines. If the session exits or fails while waiting, `wait_for_uart` returns immediately with `"session_exited": true` and includes `"crash"` if a firmware crash was detected.
 - **Read logs incrementally** using the monotonic `next_line` cursor returned by `get_uart_logs` (also reports `total_lines` and `dropped_lines` if the 2000-line ring buffer wraps):
   ```json
   { "since_line": 0, "tail": 100 }
@@ -306,7 +306,18 @@ Call `start_machine` (ports for `cosim_tcp`, `control_tcp`, and `gdb_port: 0` ar
   - `{ "command": "en low" }` / `{ "command": "en high" }` (hold or release CHIP_EN reset pin)
   - `{ "command": "sd eject" }` / `{ "command": "sd insert /path/to/sd.img,cs=4" }`
 
-### 5. Source-Level GDB Debugging
+### 5. Automatic Crash Detection & Symbolized Stack Traces (`get_crash_report`)
+
+- `microemu` continuously monitors UART and `esp-emu` stderr for ESP32 crash signatures (`Guru Meditation Error`, `abort()`, `assert failed`, task/interrupt watchdog, stack canary watchpoint, RISC-V/Xtensa register dumps, `Backtrace:` lines, and non-zero `esp-emu` exits) and drains output pipes on exit so backtraces are never truncated.
+- **Automatic ELF/DWARF symbolization**: Pass `elf` to `start_machine`, or place the application `.elf` next to the merged firmware `.bin` (sibling `.elf` files are auto-discovered automatically, ignoring `bootloader`/`partition`/`rom` ELFs). Stack trace addresses are resolved in pure Rust to function names, inlined frames, and `file:line`.
+- **Inspect or re-symbolize a crash on demand** with `get_crash_report`:
+  ```json
+  { "elf": "build/app.elf", "include_logs": true }
+  ```
+  Returns `{ crashed, session_id, status, crash }` with `reason`, `pc`, `excvaddr`, `registers`, `frames`, `formatted` (human-readable stack trace), and optional `uart_tail`/`stderr_tail`.
+- Crashes are also surfaced automatically in `list_sessions` (`crashed`, `crash_reason`, `crash_summary`), `get_state` (`last_crash`, plus optional `include_stderr: true`), and early exits of `wait_for_uart` / `wait_for_display` (`"session_exited": true`, `"crash": ...`).
+
+### 6. Source-Level GDB Debugging
 
 1. Start the session with `gdb_port` (`0` auto-allocates a free TCP port, or pass an explicit port like `3333`), `gdb_halt: true`, and `elf`:
    ```json
@@ -334,7 +345,7 @@ Call `start_machine` (ports for `cosim_tcp`, `control_tcp`, and `gdb_port: 0` ar
      -ex "bt full"
    ```
 
-### 6. Troubleshooting
+### 7. Troubleshooting
 
 - **Firmware produces no UART output or crashes immediately at boot**: Verify `firmware` is a **merged flash image** starting at `0x0` (including bootloader + partition table + app), not `build/<project>.bin`.
 - **E-paper screenshot looks stale or partially updated**: Pass `"wait_idle": true` (and `"min_generation"` after interactions) to `screenshot` or `wait_for_display`.
