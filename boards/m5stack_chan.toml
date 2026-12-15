@@ -1,0 +1,195 @@
+[board]
+id = "m5stack_chan"
+name = "M5Stack Stack-Chan"
+manufacturer = "M5Stack"
+model = "CoreS3 + Stack-Chan Base"
+description = "ESP32-S3 AI Desktop Robot combining CoreS3 (ILI9342C, FT6336U, GC0308 camera, AW88298, ES7210, BMI270, BMM150, LTR-553, BM8563, AXP2101, AW9523) with Stack-Chan base (2x SCS0009 serial servos, PY32 IOE + 12 RGB LEDs, Si12T 3-zone touch, INA226, ST25R3916 NFC, IR TX/RX)."
+
+[soc]
+chip = "esp32s3"
+flash_mb = 16
+psram_mb = 8
+psram_mode = "quad"
+console = "auto"
+usb_otg = true
+
+[ui]
+primary_display = "lcd"
+primary_touch = "touch"
+shape = "rect"
+rotation = 0
+
+[buses.i2c.internal]
+sda = 12
+scl = 11
+freq_hz = 400000
+port = 1
+
+[buses.spi.main]
+sclk = 36
+mosi = 37
+miso = 35
+three_wire = true
+
+[buses.i2s.audio]
+mclk = 0
+bclk = 34
+ws = 33
+data_out = 13
+data_in = 14
+
+[buses.uart.servos]
+tx = 7
+rx = 6
+baud = 1000000
+
+[[storage]]
+kind = "sd-spi"
+id = "sdcard"
+spi_bus = "main"
+cs = 4
+
+[network]
+wifi = true
+ble = true
+
+[[peripherals]]
+id = "pmic"
+type = "axp2101"
+i2c_bus = "internal"
+address = 0x34
+battery_mv = 4100
+vbus_present = true
+
+[[peripherals]]
+id = "aw9523"
+type = "aw9523"
+i2c_bus = "internal"
+address = 0x58
+
+[[peripherals]]
+id = "py32_ioe"
+type = "m5ioe1"
+i2c_bus = "internal"
+address = 0x6F
+neopixel_count = 12
+uid = 0x5343
+
+[[peripherals]]
+id = "power_monitor"
+type = "ina226"
+i2c_bus = "internal"
+address = 0x41
+bus_mv = 4050
+current_ma = 140
+
+[[peripherals]]
+id = "lcd"
+type = "ili9342c"
+spi_bus = "main"
+width = 320
+height = 240
+cs = 3
+dc = 35
+rst = "aw9523:9"
+
+[[peripherals]]
+id = "touch"
+type = "ft6336"
+i2c_bus = "internal"
+address = 0x38
+width = 320
+height = 240
+int = 21
+
+[[peripherals]]
+id = "head_touch"
+type = "si12t"
+i2c_bus = "internal"
+address = 0x68
+zones = 3
+
+[[peripherals]]
+id = "camera"
+type = "gc0308"
+i2c_bus = "internal"
+address = 0x21
+data_pins = [39, 40, 41, 42, 15, 16, 48, 47]
+pclk = 45
+vsync = 46
+href = 38
+rst = "aw9523:8"
+width = 320
+height = 240
+
+[[peripherals]]
+id = "imu"
+type = "bmi270"
+i2c_bus = "internal"
+address = 0x69
+
+[[peripherals]]
+id = "mag"
+type = "bmm150"
+i2c_bus = "internal"
+address = 0x10
+
+[[peripherals]]
+id = "als_prox"
+type = "ltr553"
+i2c_bus = "internal"
+address = 0x23
+lux = 350.0
+proximity = 0
+
+[[peripherals]]
+id = "rtc"
+type = "bm8563"
+i2c_bus = "internal"
+address = 0x51
+
+[[peripherals]]
+id = "speaker_amp"
+type = "aw88298"
+i2c_bus = "internal"
+address = 0x36
+i2s_bus = "audio"
+
+[[peripherals]]
+id = "mic_adc"
+type = "es7210"
+i2c_bus = "internal"
+address = 0x40
+i2s_bus = "audio"
+
+[[peripherals]]
+id = "servos"
+type = "scs0009-bus"
+uart_bus = "servos"
+power = "py32_ioe:0"
+
+[[peripherals.servos]]
+id = 1
+name = "yaw"
+default_pos = 460
+min_pos = 0
+max_pos = 1000
+
+[[peripherals.servos]]
+id = 2
+name = "pitch"
+default_pos = 620
+min_pos = 0
+max_pos = 1000
+
+[[peripherals]]
+id = "nfc"
+type = "st25r3916"
+i2c_bus = "internal"
+address = 0x50
+
+[[peripherals]]
+id = "ir"
+type = "ir-transceiver"
+tx_pin = 5
+rx_pin = 10

@@ -1,0 +1,122 @@
+[board]
+id = "m5stopwatch"
+name = "M5Stack StopWatch"
+manufacturer = "M5Stack"
+model = "C152"
+description = "1.75-inch circular 466x466 CO5300 QSPI AMOLED smart stopwatch with CST820 touch, BMI270 IMU, RX8130CE RTC, ES8311 codec, AW8737A speaker amp, vibration motor, M5PM1, and M5IOE1."
+
+[soc]
+chip = "esp32s3"
+flash_mb = 16
+psram_mb = 8
+psram_mode = "octal"
+console = "auto"
+usb_otg = true
+
+[ui]
+primary_display = "amoled"
+primary_touch = "touch"
+shape = "round"
+rotation = 0
+
+[buses.i2c.internal]
+sda = 47
+scl = 48
+freq_hz = 400000
+port = 1
+
+[buses.spi.display_qspi]
+sclk = 40
+io0 = 41
+io1 = 42
+io2 = 46
+io3 = 45
+three_wire = true
+
+[buses.i2s.audio]
+mclk = 18
+bclk = 17
+ws = 15
+data_out = 21
+data_in = 16
+
+[network]
+wifi = true
+ble = true
+
+[[peripherals]]
+id = "pm1"
+type = "m5pm1"
+i2c_bus = "internal"
+address = 0x6E
+battery_mv = 4100
+battery_capacity_mah = 450
+vbus_present = true
+
+[[peripherals]]
+id = "ioe1"
+type = "m5ioe1"
+i2c_bus = "internal"
+address = 0x4F
+
+[[peripherals]]
+id = "amoled"
+type = "co5300"
+spi_bus = "display_qspi"
+width = 468
+height = 468
+offset_x = 6
+offset_y = 0
+cs = 39
+rst = "ioe1:5"
+power = "ioe1:8"
+round = true
+
+[[peripherals]]
+id = "touch"
+type = "cst820"
+i2c_bus = "internal"
+address = 0x15
+width = 468
+height = 468
+int = 13
+rst = "ioe1:4"
+
+[[peripherals]]
+id = "imu"
+type = "bmi270"
+i2c_bus = "internal"
+address = 0x68
+
+[[peripherals]]
+id = "rtc"
+type = "rx8130"
+i2c_bus = "internal"
+address = 0x32
+
+[[peripherals]]
+id = "audio_codec"
+type = "es8311"
+i2c_bus = "internal"
+address = 0x18
+i2s_bus = "audio"
+power = "ioe1:3"
+pa_en = "ioe1:10"
+
+[[peripherals]]
+id = "haptic_motor"
+type = "pwm-output"
+pin = "ioe1:9"
+role = "haptic"
+
+[[peripherals]]
+id = "btn_a"
+label = "Side Button A"
+type = "button"
+pin = 1
+
+[[peripherals]]
+id = "btn_b"
+label = "Side Button B"
+type = "button"
+pin = 2

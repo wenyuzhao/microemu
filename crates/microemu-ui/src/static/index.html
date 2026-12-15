@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>microemu — ESP32-S3 Full-Machine Emulator</title>
+<style>
+  :root {
+    --bg: #0f131a;
+    --panel: #171d27;
+    --border: #2a3342;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --accent: #ff7a1a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: system-ui, -apple-system, sans-serif;
+    background: var(--bg); color: var(--text);
+  }
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--border);
+  }
+  header h1 { margin: 0; font-size: 16px; }
+  .badge { font-size: 12px; padding: 3px 8px; border-radius: 999px; background: #263042; color: #b7c8e0; margin-left: 8px; }
+  main { display: grid; grid-template-columns: auto 1fr; gap: 18px; padding: 18px; align-items: start; }
+  .stage {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 16px;
+    display: flex; flex-direction: column; align-items: center; gap: 12px;
+  }
+  .bezel {
+    position: relative; background: #07090d; padding: 12px; border-radius: 16px;
+    box-shadow: 0 12px 32px rgba(0,0,0,0.45);
+  }
+  .bezel.round { border-radius: 50%; padding: 14px; }
+  .bezel.round img { border-radius: 50%; }
+  .bezel.rounded-rect img { border-radius: 18px; }
+  #screen {
+    display: block; max-width: 480px; max-height: 620px; image-rendering: pixelated;
+    cursor: crosshair; user-select: none; background: #111;
+  }
+  .controls { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px;
+  }
+  .card h3 { margin: 0 0 8px 0; font-size: 13px; color: var(--accent); text-transform: uppercase; letter-spacing: 0.04em; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 6px; }
+  button {
+    background: #232c3b; color: var(--text); border: 1px solid #39465c; border-radius: 6px;
+    padding: 6px 10px; font-size: 12px; cursor: pointer;
+  }
+  button:hover { background: #2d384c; }
+  button.active { background: var(--accent); color: #111; border-color: var(--accent); }
+  input[type="text"], input[type="number"] {
+    background: #0d1117; color: var(--text); border: 1px solid var(--border); border-radius: 5px;
+    padding: 4px 8px; font-size: 12px;
+  }
+  .led-strip { display: flex; gap: 6px; flex-wrap: wrap; }
+  .led-dot { width: 18px; height: 18px; border-radius: 50%; border: 1px solid #444; }
+  pre {
+    background: #0b0e14; border: 1px solid var(--border); border-radius: 8px; padding: 10px;
+    max-height: 220px; overflow: auto; font-size: 11px; margin: 0; white-space: pre-wrap;
+  }
+  .kv { font-size: 12px; color: var(--muted); }
+  .kv strong { color: var(--text); }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <strong id="board-name">microemu</strong>
+    <span class="badge" id="chip-badge">ESP32-S3</span>
+    <span class="badge" id="sim-time">0.000 s</span>
+  </div>
+  <div class="row" style="margin:0">
+    <button onclick="resetChip(false)">Hard Reset</button>
+    <button onclick="resetChip(true)">Soft Reset</button>
+  </div>
+</header>
+<main>
+  <section class="stage">
+    <div id="bezel" class="bezel">
+      <img id="screen" alt="Device Display" draggable="false" />
+    </div>
+    <div class="kv" id="display-meta">No display</div>
+    <div class="row" id="button-bar"></div>
+  </section>
+  <section style="display:flex; flex-direction:column; gap:12px;">
+    <div class="controls" id="peripheral-cards"></div>
+    <div class="card">
+      <h3>UART Console</h3>
+      <pre id="uart-log"></pre>
+    </div>
+    <div class="card">
+      <h3>Hardware Event Log</h3>
+      <pre id="event-log"></pre>
+    </div>
+  </section>
+</main>
+<script>
+let lastGen = -1;
+let stateCache = null;
+let pointerDown = false;
+
+async function sendCmd(peripheral_id, command) {
+  await fetch('/api/command', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ peripheral_id, command })
+  });
+}
+
+async function resetChip(soft) {
+  await fetch('/api/reset', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ soft })
+  });
+}
+
+function screenCoords(evt) {
+  const img = document.getElementById('screen');
+  const rect = img.getBoundingClientRect();
+  const disp = stateCache && stateCache.display;
+  if (!disp || rect.width === 0 || rect.height === 0) return null;
+  const x = Math.round(((evt.clientX - rect.left) / rect.width) * (disp.width - 1));
+  const y = Math.round(((evt.clientY - rect.top) / rect.height) * (disp.height - 1));
+  return { x: Math.max(0, Math.min(disp.width - 1, x)), y: Math.max(0, Math.min(disp.height - 1, y)) };
+}
+
+const screenEl = document.getElementById('screen');
+screenEl.addEventListener('pointerdown', e => {
+  const disp = stateCache && stateCache.display;
+  if (!disp || !disp.touch_id) return;
+  const pt = screenCoords(e);
+  if (!pt) return;
+  pointerDown = true;
+  sendCmd(disp.touch_id, { cmd: 'touch_down', x: pt.x, y: pt.y, id: 0 });
+});
+screenEl.addEventListener('pointermove', e => {
+  if (!pointerDown) return;
+  const disp = stateCache && stateCache.display;
+  if (!disp || !disp.touch_id) return;
+  const pt = screenCoords(e);
+  if (pt) sendCmd(disp.touch_id, { cmd: 'touch_move', x: pt.x, y: pt.y, id: 0 });
+});
+window.addEventListener('pointerup', () => {
+  if (!pointerDown) return;
+  pointerDown = false;
+  const disp = stateCache && stateCache.display;
+  if (disp && disp.touch_id) sendCmd(disp.touch_id, { cmd: 'touch_up', id: 0 });
+});
+
+function renderCards(state) {
+  const btnBar = document.getElementById('button-bar');
+  const cards = document.getElementById('peripheral-cards');
+  btnBar.innerHTML = '';
+  cards.innerHTML = '';
+
+  for (const p of state.peripherals) {
+    if (p.category === 'button') {
+      const b = document.createElement('button');
+      b.textContent = p.state.label || p.id;
+      if (p.state.pressed) b.classList.add('active');
+      b.onpointerdown = () => sendCmd(p.id, { cmd: 'button_press' });
+      b.onpointerup = () => sendCmd(p.id, { cmd: 'button_release' });
+      btnBar.appendChild(b);
+      continue;
+    }
+
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML = `<h3>${p.id} <span style="color:var(--muted);font-weight:normal">(${p.kind})</span></h3>`;
+
+    if (p.state && Array.isArray(p.state.leds) && p.state.leds.length > 0) {
+      const strip = document.createElement('div');
+      strip.className = 'led-strip';
+      for (const [r, g, b] of p.state.leds) {
+        const dot = document.createElement('div');
+        dot.className = 'led-dot';
+        dot.style.background = `rgb(${r},${g},${b})`;
+        strip.appendChild(dot);
+      }
+      card.appendChild(strip);
+    }
+
+    if (p.kind === 'bmi270') {
+      const row = document.createElement('div');
+      row.className = 'row';
+      for (const [lbl, ax, ay, az] of [['Flat',0,0,1], ['Tilt L',-0.8,0,0.6], ['Tilt R',0.8,0,0.6], ['Face Down',0,0,-1]]) {
+        const b = document.createElement('button');
+        b.textContent = lbl;
+        b.onclick = () => sendCmd(p.id, { cmd: 'set_imu', ax, ay, az, gx: 0, gy: 0, gz: 0 });
+        row.appendChild(b);
+      }
+      card.appendChild(row);
+    }
+
+    if (p.kind === 'si12t') {
+      const row = document.createElement('div');
+      row.className = 'row';
+      for (let z = 0; z < 3; z++) {
+        const b = document.createElement('button');
+        b.textContent = `Zone ${z}`;
+        b.onpointerdown = () => sendCmd(p.id, { cmd: 'touch_zone', zone: z, intensity: 3 });
+        b.onpointerup = () => sendCmd(p.id, { cmd: 'touch_zone', zone: z, intensity: 0 });
+        row.appendChild(b);
+      }
+      card.appendChild(row);
+    }
+
+    if (p.kind === 'sx1262') {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const inp = document.createElement('input');
+      inp.type = 'text'; inp.placeholder = 'Inject LoRa RX text'; inp.value = 'Hello LoRa!';
+      const b = document.createElement('button');
+      b.textContent = 'Inject RX';
+      b.onclick = () => sendCmd(p.id, { cmd: 'lora_inject_rx', payload: Array.from(new TextEncoder().encode(inp.value)), rssi: -60, snr: 10 });
+      row.append(inp, b);
+      card.appendChild(row);
+    }
+
+    if (p.kind === 'st25r3916') {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const b1 = document.createElement('button');
+      b1.textContent = 'Tap NFC Tag';
+      b1.onclick = () => sendCmd(p.id, { cmd: 'nfc_tag_present', uid: [0x04,0xA1,0xB2,0xC3], ndef_text: 'microemu-tag' });
+      const b2 = document.createElement('button');
+      b2.textContent = 'Remove Tag';
+      b2.onclick = () => sendCmd(p.id, { cmd: 'nfc_tag_remove' });
+      row.append(b1, b2);
+      card.appendChild(row);
+    }
+
+    if (p.kind === 'ir-transceiver' && p.state.rx_pin !== null) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const b = document.createElement('button');
+      b.textContent = 'Send NEC 0x00FF / 0x45';
+      b.onclick = () => sendCmd(p.id, { cmd: 'ir_send_nec', address: 0x00FF, command: 0x45 });
+      row.appendChild(b);
+      card.appendChild(row);
+    }
+
+    const pre = document.createElement('pre');
+    pre.style.maxHeight = '130px';
+    pre.textContent = JSON.stringify(p.state, null, 2);
+    card.appendChild(pre);
+    cards.appendChild(card);
+  }
+}
+
+async function poll() {
+  try {
+    const r = await fetch('/api/state');
+    const state = await r.json();
+    stateCache = state;
+    document.getElementById('board-name').textContent = state.board.name;
+    document.getElementById('chip-badge').textContent = state.chip.toUpperCase();
+    document.getElementById('sim-time').textContent = (state.sim_time_ns / 1e9).toFixed(3) + ' s';
+
+    if (state.display) {
+      const bezel = document.getElementById('bezel');
+      bezel.className = 'bezel ' + state.display.shape;
+      document.getElementById('display-meta').textContent =
+        `${state.display.peripheral_id}: ${state.display.width}x${state.display.height} (${state.display.kind}) • refreshes: ${state.display.refresh_count}`;
+      if (state.display.generation !== lastGen) {
+        lastGen = state.display.generation;
+        screenEl.src = `/api/frame.png?g=${lastGen}&t=${Date.now()}`;
+      }
+    }
+
+    renderCards(state);
+    document.getElementById('uart-log').textContent = (state.uart_lines || []).slice(-80).join('\n');
+    document.getElementById('event-log').textContent = (state.event_log || []).slice(-40).join('\n');
+  } catch (e) {}
+}
+
+setInterval(poll, 350);
+poll();
+</script>
+</body>
+</html>

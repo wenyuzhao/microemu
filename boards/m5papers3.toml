@@ -1,0 +1,104 @@
+[board]
+id = "m5papers3"
+name = "M5Stack PaperS3"
+manufacturer = "M5Stack"
+model = "C139"
+description = "4.7-inch 960x540 16-level grayscale parallel E-Ink tablet with ESP32-S3R8, GT911 touch, BMI270 IMU, BM8563 RTC, buzzer, and microSD."
+
+[soc]
+chip = "esp32s3"
+flash_mb = 16
+psram_mb = 8
+psram_mode = "octal"
+console = "auto"
+usb_otg = true
+
+[ui]
+primary_display = "epd"
+primary_touch = "touch"
+shape = "rect"
+rotation = 0
+
+[buses.i2c.internal]
+sda = 41
+scl = 42
+freq_hz = 400000
+port = 1
+
+[buses.spi.sd]
+sclk = 39
+mosi = 38
+miso = 40
+
+[[storage]]
+kind = "sd-spi"
+id = "sdcard"
+spi_bus = "sd"
+cs = 47
+
+[network]
+wifi = true
+ble = true
+
+[[peripherals]]
+id = "epd"
+type = "ed047tc1"
+width = 960
+height = 540
+data_pins = [6, 14, 7, 12, 9, 11, 8, 10]
+pwr = 46
+spv = 17
+ckv = 18
+sph = 13
+oe = 45
+le = 15
+cl = 16
+
+[[peripherals]]
+id = "touch"
+type = "gt911"
+i2c_bus = "internal"
+address = 0x14
+width = 960
+height = 540
+int = 48
+
+[[peripherals]]
+id = "imu"
+type = "bmi270"
+i2c_bus = "internal"
+address = 0x68
+
+[[peripherals]]
+id = "rtc"
+type = "bm8563"
+i2c_bus = "internal"
+address = 0x51
+
+[[peripherals]]
+id = "battery"
+type = "battery-adc"
+adc_pin = 3
+divider = 2.0
+battery_mv = 4100
+chg_stat_pin = 4
+chg_stat_active_high = false
+charging = false
+
+[[peripherals]]
+id = "buzzer"
+type = "buzzer"
+pin = 21
+
+[[peripherals]]
+id = "status_led"
+type = "pwm-output"
+pin = 0
+role = "led"
+
+[[peripherals]]
+id = "pwroff_pulse"
+type = "pwm-output"
+pin = 44
+role = "power-latch"
+active_low = true

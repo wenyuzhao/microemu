@@ -1,0 +1,136 @@
+[board]
+id = "m5papercolor"
+name = "M5Stack PaperColor"
+manufacturer = "M5Stack"
+model = "C151"
+description = "4.0-inch 400x600 E Ink Spectra 6 full-color e-paper kit with ES8311/ES7210 audio, SHT40 env sensor, RX8130CE RTC, M5PM1, 2x RGB LEDs, IR emitter, 3 buttons, and microSD."
+
+[soc]
+chip = "esp32s3"
+flash_mb = 16
+psram_mb = 8
+psram_mode = "octal"
+console = "auto"
+usb_otg = true
+
+[ui]
+primary_display = "epd"
+shape = "rect"
+rotation = 0
+
+[buses.i2c.internal]
+sda = 3
+scl = 2
+freq_hz = 400000
+port = 1
+
+[buses.spi.main]
+sclk = 15
+mosi = 13
+miso = 14
+three_wire = true
+
+[buses.i2s.speaker]
+mclk = 42
+bclk = 40
+ws = 41
+data_out = 38
+
+[buses.i2s.mic]
+mclk = 42
+bclk = 40
+ws = 41
+data_in = 39
+
+[[storage]]
+kind = "sd-spi"
+id = "sdcard"
+spi_bus = "main"
+cs = 47
+cd = "pm1:1"
+
+[network]
+wifi = true
+ble = true
+
+[[peripherals]]
+id = "pm1"
+type = "m5pm1"
+i2c_bus = "internal"
+address = 0x6E
+battery_mv = 4100
+battery_capacity_mah = 1250
+vbus_present = true
+
+[[peripherals]]
+id = "epd"
+type = "ed2208"
+spi_bus = "main"
+width = 400
+height = 600
+cs = 44
+dc = 43
+rst = 12
+busy = 11
+power = "pm1:0"
+
+[[peripherals]]
+id = "rtc"
+type = "rx8130"
+i2c_bus = "internal"
+address = 0x32
+int = 7
+
+[[peripherals]]
+id = "env_sensor"
+type = "sht40"
+i2c_bus = "internal"
+address = 0x44
+temp_c = 24.5
+humidity_pct = 48.0
+
+[[peripherals]]
+id = "audio_codec"
+type = "es8311"
+i2c_bus = "internal"
+address = 0x18
+i2s_bus = "speaker"
+power = 45
+pa_en = 46
+
+[[peripherals]]
+id = "mic_adc"
+type = "es7210"
+i2c_bus = "internal"
+address = 0x40
+i2s_bus = "mic"
+power = 45
+
+[[peripherals]]
+id = "rgb_leds"
+type = "ws2812"
+pin = 21
+count = 2
+
+[[peripherals]]
+id = "ir"
+type = "ir-transceiver"
+tx_pin = 8
+
+[[peripherals]]
+id = "btn_c"
+label = "Button C (Key 1)"
+type = "button"
+pin = 1
+
+[[peripherals]]
+id = "btn_b"
+label = "Button B (Key 2)"
+type = "button"
+pin = 9
+
+[[peripherals]]
+id = "btn_a"
+label = "Button A (Key 3)"
+type = "button"
+pin = 10

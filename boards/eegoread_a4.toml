@@ -1,0 +1,125 @@
+[board]
+id = "eegoread_a4"
+name = "EEGOREAD A4"
+manufacturer = "EEGO"
+model = "A4"
+description = "3.98-inch 768x552 UC8279C SPI E-Ink pocket reader with GSLX680 touch, LM3630A dual warm/cool frontlight, CW2015 fuel gauge, PCF8563 RTC, SPI microSD, and 3 tactile keys."
+
+[soc]
+chip = "esp32s3"
+flash_mb = 16
+psram_mb = 8
+psram_mode = "octal"
+console = "auto"
+usb_otg = true
+
+[ui]
+primary_display = "epd"
+primary_touch = "touch"
+shape = "rounded-rect"
+corner_radius = 24
+rotation = 0
+
+[buses.i2c.internal]
+sda = 2
+scl = 1
+freq_hz = 400000
+port = 0
+
+[buses.spi.epd]
+sclk = 42
+mosi = 45
+
+[buses.spi.sd]
+sclk = 39
+miso = 40
+mosi = 38
+
+[[storage]]
+kind = "sd-spi"
+id = "sdcard"
+spi_bus = "sd"
+cs = 47
+
+[network]
+wifi = true
+ble = true
+
+[[peripherals]]
+id = "epd"
+type = "uc8279c"
+spi_bus = "epd"
+width = 768
+height = 552
+cs = 41
+dc = 13
+rst = 14
+busy = 21
+power = 6
+
+[[peripherals]]
+id = "touch"
+type = "gslx680"
+i2c_bus = "internal"
+address = 0x40
+width = 552
+height = 768
+int = 3
+
+[[peripherals]]
+id = "frontlight"
+type = "lm3630a"
+i2c_bus = "internal"
+address = 0x36
+enable_pin = 12
+
+[[peripherals]]
+id = "fuel_gauge"
+type = "cw2015"
+i2c_bus = "internal"
+address = 0x62
+battery_mv = 4080
+percent = 86
+
+[[peripherals]]
+id = "battery_adc"
+type = "battery-adc"
+adc_pin = 10
+divider = 1.559
+battery_mv = 4080
+chg_stat_pin = 11
+chg_stat_active_high = true
+charging = false
+
+[[peripherals]]
+id = "rtc"
+type = "bm8563"
+i2c_bus = "internal"
+address = 0x51
+
+[[peripherals]]
+id = "power_latch"
+type = "pwm-output"
+pin = 4
+role = "power-latch"
+
+[[peripherals]]
+id = "btn_up"
+label = "Page Up"
+type = "button"
+pin = 5
+active_high = false
+
+[[peripherals]]
+id = "btn_down"
+label = "Page Down"
+type = "button"
+pin = 7
+active_high = false
+
+[[peripherals]]
+id = "btn_power"
+label = "Power"
+type = "button"
+pin = 8
+active_high = true

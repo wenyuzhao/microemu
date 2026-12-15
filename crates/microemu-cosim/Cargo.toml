@@ -1,0 +1,17 @@
+[package]
+name = "microemu-cosim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+prost.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+microemu-core.workspace = true
+
+[build-dependencies]
+prost-build.workspace = true
+protox.workspace = true

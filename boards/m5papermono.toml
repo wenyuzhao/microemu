@@ -1,0 +1,164 @@
+[board]
+id = "m5papermono"
+name = "M5Stack PaperMono"
+manufacturer = "M5Stack"
+model = "C153"
+description = "3.97-inch 800x480 4-gray SSD1677 E-Ink reader with frontlight, FT6336G touch, SX1262 LoRa, ST25R3916 NFC, PDM mic, BMI270, RX8130CE, M5PM1, M5IOE1, and SDMMC."
+
+[soc]
+chip = "esp32s3"
+flash_mb = 16
+psram_mb = 8
+psram_mode = "octal"
+console = "auto"
+usb_otg = true
+
+[ui]
+primary_display = "epd"
+primary_touch = "touch"
+shape = "rect"
+rotation = 0
+
+[buses.i2c.internal]
+sda = 47
+scl = 48
+freq_hz = 400000
+port = 1
+
+[buses.spi.epd]
+sclk = 15
+mosi = 14
+three_wire = true
+
+[buses.spi.lora]
+sclk = 39
+mosi = 38
+miso = 40
+
+[buses.i2s.pdm_mic]
+ws = 45
+data_in = 46
+
+[[storage]]
+kind = "sdmmc"
+id = "sdcard"
+slot = 0
+clk = 13
+cmd = 12
+d0 = 11
+d1 = 10
+d2 = 9
+d3 = 8
+
+[network]
+wifi = true
+ble = true
+
+[[peripherals]]
+id = "pm1"
+type = "m5pm1"
+i2c_bus = "internal"
+address = 0x6E
+battery_mv = 4050
+battery_capacity_mah = 1150
+vbus_present = true
+frontlight_pwm_ch = 0
+red_led_en = true
+
+[[peripherals]]
+id = "charger"
+type = "ip2315"
+i2c_bus = "internal"
+address = 0x75
+charging = false
+
+[[peripherals]]
+id = "ioe1"
+type = "m5ioe1"
+i2c_bus = "internal"
+address = 0x4F
+
+[[peripherals]]
+id = "epd"
+type = "ssd1677"
+spi_bus = "epd"
+width = 800
+height = 480
+cs = 16
+dc = 17
+busy = 18
+
+[[peripherals]]
+id = "touch"
+type = "ft6336"
+i2c_bus = "internal"
+address = 0x38
+width = 480
+height = 800
+int = 4
+
+[[peripherals]]
+id = "frontlight"
+type = "pwm-output"
+pin = "pm1:3"
+role = "frontlight"
+
+[[peripherals]]
+id = "rgb_led"
+type = "rgb-composite-led"
+red = "pm1:5"
+green = "ioe1:8"
+blue = "ioe1:9"
+
+[[peripherals]]
+id = "rtc"
+type = "rx8130"
+i2c_bus = "internal"
+address = 0x32
+
+[[peripherals]]
+id = "imu"
+type = "bmi270"
+i2c_bus = "internal"
+address = 0x68
+
+[[peripherals]]
+id = "lora"
+type = "sx1262"
+spi_bus = "lora"
+cs = 41
+dio1 = 5
+busy = 21
+power = "pm1:2"
+rst = "ioe1:10"
+ant_sw = "ioe1:2"
+
+[[peripherals]]
+id = "nfc"
+type = "st25r3916"
+i2c_bus = "internal"
+address = 0x50
+power = "ioe1:4"
+
+[[peripherals]]
+id = "mic"
+type = "pdm-mic"
+i2s_bus = "pdm_mic"
+power = "ioe1:12"
+
+[[peripherals]]
+id = "buzzer"
+type = "buzzer"
+pin = 42
+
+[[peripherals]]
+id = "btn_a"
+label = "Button A"
+type = "button"
+pin = 2
+
+[[peripherals]]
+id = "btn_b"
+label = "Button B"
+type = "button"
+pin = 3
