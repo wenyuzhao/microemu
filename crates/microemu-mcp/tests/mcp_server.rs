@@ -1,0 +1,1053 @@
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use microemu_config::{load_board_file, parse_board_toml, validate_board};
+use microemu_core::CpuBackendRegistry;
+use microemu_machine::Machine;
+use microemu_mcp::{
+    McpServer, McpServerConfig, SKILL_MD, serve_http_on_listener, serve_stdio_io,
+};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+
+const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+
+fn workspace_boards_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../boards")
+}
+
+fn build_offline_stopwatch() -> Machine {
+    let cpus = CpuBackendRegistry::with_builtins();
+    let cfg = load_board_file(&workspace_boards_dir().join("m5stopwatch.toml"))
+        .expect("load m5stopwatch.toml");
+    Machine::build_offline(cfg, &cpus).expect("build offline m5stopwatch")
+}
+
+async fn run_stdio_exchange(server: Arc<McpServer>, requests: &[Value]) -> Vec<Value> {
+    let mut input = String::new();
+    for req in requests {
+        input.push_str(&serde_json::to_string(req).unwrap());
+        input.push('\n');
+    }
+    let reader = BufReader::new(input.as_bytes());
+    let mut output = Vec::new();
+    serve_stdio_io(server, reader, &mut output)
+        .await
+        .expect("serve_stdio_io");
+
+    let text = String::from_utf8(output).expect("utf8 stdout");
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str::<Value>(l).expect("valid json-rpc response line"))
+        .collect()
+}
+
+#[tokio::test]
+async fn stdio_protocol_tools_resources_prompts_and_offline_session() {
+    let server = Arc::new(McpServer::new(McpServerConfig {
+        boards_dir: workspace_boards_dir(),
+        esp_emu_bin: PathBuf::from("esp-emu"),
+        default_ui_addr: None,
+    }));
+
+    let attached_id = server
+        .attach_offline_session(Some("offline-watch".to_string()), build_offline_stopwatch())
+        .await
+        .expect("attach offline-watch");
+    assert_eq!(attached_id, "offline-watch");
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "microemu-mcp-stdio-test-{}",
+        std::process::id()
+    ));
+    let saved_board_path = tmp_dir.join("validated-board.toml");
+    let saved_shot_path = tmp_dir.join("shots").join("watch.png");
+
+    let valid_custom_toml = r#"
+[board]
+id = "custom-test"
+name = "Custom Test Board"
+manufacturer = "Test"
+description = "Minimal valid test board"
+
+[soc]
+chip = "esp32s3"
+flash_mb = 16
+psram_mb = 8
+psram_mode = "octal"
+
+[buses.i2c.sys]
+sda = 12
+scl = 11
+
+[[peripherals]]
+id = "imu"
+type = "bmi270"
+i2c_bus = "sys"
+address = 0x68
+
+[[peripherals]]
+id = "btn_main"
+type = "button"
+pin = 0
+"#;
+
+    let invalid_custom_toml = r#"
+[board]
+id = "bad-board"
+name = "Bad Board"
+manufacturer = "Test"
+
+[soc]
+chip = "esp32s3"
+
+[[peripherals]]
+id = "imu"
+type = "bmi270"
+i2c_bus = "missing_bus"
+address = 0x68
+"#;
+
+    let requests = vec![
+        // 1. initialize
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": { "name": "test-client", "version": "0.1.0" }
+            }
+        }),
+        // notification (no response expected)
+        json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized"
+        }),
+        // 2. ping
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }),
+        // 3. tools/list
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }),
+        // 4. resources/list
+        json!({ "jsonrpc": "2.0", "id": 4, "method": "resources/list" }),
+        // 5. resources/read SKILL.md
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "resources/read",
+            "params": { "uri": "skill://microemu/SKILL.md" }
+        }),
+        // 6. resources/read active screenshot
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "resources/read",
+            "params": { "uri": "microemu://session/active/screenshot.png" }
+        }),
+        // 7. prompts/list
+        json!({ "jsonrpc": "2.0", "id": 7, "method": "prompts/list" }),
+        // 8. prompts/get
+        json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "prompts/get",
+            "params": { "name": "microemu-skill", "arguments": { "topic": "debug" } }
+        }),
+        // 9. get_skill
+        json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": { "name": "get_skill", "arguments": { "section": "configure" } }
+        }),
+        // 10. list_boards
+        json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": { "name": "list_boards", "arguments": {} }
+        }),
+        // 11. list_cpus
+        json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": { "name": "list_cpus", "arguments": {} }
+        }),
+        // 12. inspect_board
+        json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": { "name": "inspect_board", "arguments": { "board": "m5stopwatch" } }
+        }),
+        // 13. validate_board_config (valid + save)
+        json!({
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": {
+                "name": "validate_board_config",
+                "arguments": {
+                    "toml_content": valid_custom_toml,
+                    "save_path": saved_board_path.to_string_lossy()
+                }
+            }
+        }),
+        // 14. validate_board_config (invalid -> isError: true)
+        json!({
+            "jsonrpc": "2.0",
+            "id": 14,
+            "method": "tools/call",
+            "params": {
+                "name": "validate_board_config",
+                "arguments": { "toml_content": invalid_custom_toml }
+            }
+        }),
+        // 15. get_state
+        json!({
+            "jsonrpc": "2.0",
+            "id": 15,
+            "method": "tools/call",
+            "params": {
+                "name": "get_state",
+                "arguments": { "include_uart": true, "include_events": true }
+            }
+        }),
+        // 16. screenshot (+ save_path)
+        json!({
+            "jsonrpc": "2.0",
+            "id": 16,
+            "method": "tools/call",
+            "params": {
+                "name": "screenshot",
+                "arguments": {
+                    "wait_idle": true,
+                    "save_path": saved_shot_path.to_string_lossy()
+                }
+            }
+        }),
+        // 17. touch (auto-resolves primary_touch_id)
+        json!({
+            "jsonrpc": "2.0",
+            "id": 17,
+            "method": "tools/call",
+            "params": {
+                "name": "touch",
+                "arguments": { "action": "tap", "x": 200, "y": 210, "duration_ms": 60 }
+            }
+        }),
+        // 18. button
+        json!({
+            "jsonrpc": "2.0",
+            "id": 18,
+            "method": "tools/call",
+            "params": {
+                "name": "button",
+                "arguments": { "peripheral_id": "btn_a", "action": "click", "duration_ms": 90 }
+            }
+        }),
+        // 19. send_peripheral_command (IMU override)
+        json!({
+            "jsonrpc": "2.0",
+            "id": 19,
+            "method": "tools/call",
+            "params": {
+                "name": "send_peripheral_command",
+                "arguments": {
+                    "peripheral_id": "imu",
+                    "command": {
+                        "cmd": "set_imu",
+                        "ax": 0.25, "ay": -0.5, "az": 0.9,
+                        "gx": 1.0, "gy": 2.0, "gz": 3.0
+                    }
+                }
+            }
+        }),
+        // 20. get_state filtered to imu
+        json!({
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "tools/call",
+            "params": {
+                "name": "get_state",
+                "arguments": { "peripheral_id": "imu" }
+            }
+        }),
+        // 21. list_sessions
+        json!({
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "tools/call",
+            "params": { "name": "list_sessions", "arguments": {} }
+        }),
+        // 22. stop_machine
+        json!({
+            "jsonrpc": "2.0",
+            "id": 22,
+            "method": "tools/call",
+            "params": { "name": "stop_machine", "arguments": {} }
+        }),
+        // 23. list_sessions after stop
+        json!({
+            "jsonrpc": "2.0",
+            "id": 23,
+            "method": "tools/call",
+            "params": { "name": "list_sessions", "arguments": {} }
+        }),
+        // 24. unknown method -> -32601
+        json!({
+            "jsonrpc": "2.0",
+            "id": 24,
+            "method": "no/such/method"
+        }),
+    ];
+
+    let responses = run_stdio_exchange(server, &requests).await;
+    // 24 requests with IDs, 1 notification without ID => 24 responses.
+    assert_eq!(responses.len(), 24);
+
+    let by_id = |id: u64| -> &Value {
+        responses
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap_or_else(|| panic!("missing response for id {id}"))
+    };
+
+    // 1. initialize
+    let init = &by_id(1)["result"];
+    assert_eq!(init["protocolVersion"], "2025-03-26");
+    assert_eq!(init["serverInfo"]["name"], "microemu");
+    assert!(
+        init["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("skill://microemu/SKILL.md")
+    );
+
+    // 2. ping
+    assert_eq!(by_id(2)["result"], json!({}));
+
+    // 3. tools/list
+    let tools = by_id(3)["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 19);
+    let tool_names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    for expected in [
+        "get_skill",
+        "list_boards",
+        "list_cpus",
+        "inspect_board",
+        "validate_board_config",
+        "start_machine",
+        "list_sessions",
+        "stop_machine",
+        "reset_machine",
+        "control_command",
+        "screenshot",
+        "get_state",
+        "get_uart_logs",
+        "get_event_logs",
+        "wait_for_uart",
+        "wait_for_display",
+        "touch",
+        "button",
+        "send_peripheral_command",
+    ] {
+        assert!(tool_names.contains(&expected), "missing tool {expected}");
+    }
+
+    // 4. resources/list
+    let resources = by_id(4)["result"]["resources"].as_array().unwrap();
+    assert_eq!(resources.len(), 5);
+
+    // 5. resources/read SKILL.md
+    let skill_res = &by_id(5)["result"]["contents"][0];
+    assert_eq!(skill_res["mimeType"], "text/markdown");
+    assert_eq!(skill_res["text"].as_str().unwrap(), SKILL_MD);
+
+    // 6. resources/read active screenshot.png
+    let shot_res = &by_id(6)["result"]["contents"][0];
+    assert_eq!(shot_res["mimeType"], "image/png");
+    let shot_blob = BASE64_STANDARD
+        .decode(shot_res["blob"].as_str().unwrap())
+        .expect("decode base64 blob");
+    assert!(shot_blob.starts_with(PNG_SIG));
+
+    // 7. prompts/list & 8. prompts/get
+    assert_eq!(by_id(7)["result"]["prompts"][0]["name"], "microemu-skill");
+    let prompt_text = by_id(8)["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .unwrap();
+    assert!(prompt_text.contains("How to Debug ESP32 Programs"));
+
+    // 9. get_skill section
+    let cfg_skill = by_id(9)["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(cfg_skill.contains("How to Configure a Device (Board TOML)"));
+    assert!(cfg_skill.contains("ed047tc1"));
+
+    // 10. list_boards
+    let boards_json: Value =
+        serde_json::from_str(by_id(10)["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(boards_json["count"].as_u64().unwrap() >= 6);
+
+    // 11. list_cpus
+    let cpus_json: Value =
+        serde_json::from_str(by_id(11)["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(
+        cpus_json["cpus"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == "esp32s3")
+    );
+
+    // 12. inspect_board
+    let inspect_json: Value =
+        serde_json::from_str(by_id(12)["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(inspect_json["board"]["id"], "m5stopwatch");
+
+    // 13. validate_board_config valid + save_path
+    let val_ok = &by_id(13)["result"];
+    assert!(val_ok.get("isError").is_none());
+    let val_ok_json: Value =
+        serde_json::from_str(val_ok["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(val_ok_json["valid"], true);
+    assert_eq!(val_ok_json["board_id"], "custom-test");
+    assert!(saved_board_path.exists());
+
+    // 14. validate_board_config invalid -> isError: true
+    let val_err = &by_id(14)["result"];
+    assert_eq!(val_err["isError"], true);
+
+    // 15. get_state
+    let state_json: Value =
+        serde_json::from_str(by_id(15)["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(state_json["session_id"], "offline-watch");
+    assert_eq!(state_json["board"]["id"], "m5stopwatch");
+    assert!(state_json["uart_lines"].is_array());
+    assert!(state_json["event_log"].is_array());
+
+    // 16. screenshot -> text metadata + base64 PNG image + saved file
+    let shot_content = by_id(16)["result"]["content"].as_array().unwrap();
+    assert_eq!(shot_content.len(), 2);
+    assert_eq!(shot_content[0]["type"], "text");
+    assert_eq!(shot_content[1]["type"], "image");
+    assert_eq!(shot_content[1]["mimeType"], "image/png");
+    let shot_meta: Value =
+        serde_json::from_str(shot_content[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(shot_meta["peripheral_id"], "amoled");
+    assert_eq!(shot_meta["width"], 468);
+    assert_eq!(shot_meta["height"], 468);
+    let shot_bytes = BASE64_STANDARD
+        .decode(shot_content[1]["data"].as_str().unwrap())
+        .expect("decode png");
+    assert!(shot_bytes.starts_with(PNG_SIG));
+    let disk_bytes = tokio::fs::read(&saved_shot_path)
+        .await
+        .expect("read saved screenshot");
+    assert_eq!(disk_bytes, shot_bytes);
+
+    // 17. touch & 18. button & 19. send_peripheral_command
+    assert!(by_id(17)["result"].get("isError").is_none());
+    let touch_json: Value =
+        serde_json::from_str(by_id(17)["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(touch_json["peripheral_id"], "touch");
+
+    assert!(by_id(18)["result"].get("isError").is_none());
+    assert!(by_id(19)["result"].get("isError").is_none());
+
+    // 20. verify IMU state updated by offline apply_command_sync
+    let imu_state: Value =
+        serde_json::from_str(by_id(20)["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(imu_state["peripherals"].as_array().unwrap().len(), 1);
+    assert_eq!(imu_state["peripherals"][0]["id"], "imu");
+
+    // 21. list_sessions
+    let sess_before: Value =
+        serde_json::from_str(by_id(21)["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(sess_before["count"], 1);
+    assert_eq!(sess_before["active_session"], "offline-watch");
+
+    // 22. stop_machine & 23. list_sessions empty
+    let stopped: Value =
+        serde_json::from_str(by_id(22)["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(stopped["stopped"], true);
+    let sess_after: Value =
+        serde_json::from_str(by_id(23)["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(sess_after["count"], 0);
+
+    // 24. unknown method -> -32601
+    assert_eq!(by_id(24)["error"]["code"], -32601);
+
+    let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
+}
+
+struct HttpResponse {
+    status: u16,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+}
+
+async fn http_request(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    extra_headers: &[(&str, &str)],
+    body: &[u8],
+) -> HttpResponse {
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
+    for (k, v) in extra_headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    if !body.is_empty() {
+        req.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).await.unwrap();
+    if !body.is_empty() {
+        stream.write_all(body).await.unwrap();
+    }
+    stream.flush().await.unwrap();
+
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.unwrap();
+    let header_end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("header separator");
+    let header_str = std::str::from_utf8(&raw[..header_end]).unwrap();
+    let mut lines = header_str.split("\r\n");
+    let status: u16 = lines
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    let mut headers = HashMap::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+    let body = raw[header_end + 4..].to_vec();
+    HttpResponse {
+        status,
+        headers,
+        body,
+    }
+}
+
+#[tokio::test]
+async fn http_streamable_legacy_sse_health_and_skill_endpoints() {
+    let server = Arc::new(McpServer::new(McpServerConfig {
+        boards_dir: workspace_boards_dir(),
+        esp_emu_bin: PathBuf::from("esp-emu"),
+        default_ui_addr: None,
+    }));
+    server
+        .attach_offline_session(Some("http-watch".to_string()), build_offline_stopwatch())
+        .await
+        .expect("attach http-watch");
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        let _ = serve_http_on_listener(listener, server, "/mcp").await;
+    });
+
+    // 1. GET /health
+    let health = http_request(addr, "GET", "/health", &[], b"").await;
+    assert_eq!(health.status, 200);
+    let hval: Value = serde_json::from_slice(&health.body).unwrap();
+    assert_eq!(hval["status"], "ok");
+    assert_eq!(hval["service"], "microemu-mcp");
+    assert_eq!(hval["session_count"], 1);
+
+    // 2. GET /skill and GET /SKILL.md
+    for path in ["/skill", "/SKILL.md"] {
+        let resp = http_request(addr, "GET", path, &[], b"").await;
+        assert_eq!(resp.status, 200);
+        assert_eq!(
+            resp.headers.get("content-type").map(String::as_str),
+            Some("text/markdown; charset=utf-8")
+        );
+        assert_eq!(std::str::from_utf8(&resp.body).unwrap(), SKILL_MD);
+    }
+
+    // 3. Streamable HTTP: initialize -> assigns Mcp-Session-Id
+    let init_body = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": { "protocolVersion": "2025-03-26" }
+    }))
+    .unwrap();
+    let init_resp = http_request(
+        addr,
+        "POST",
+        "/mcp",
+        &[("Content-Type", "application/json")],
+        &init_body,
+    )
+    .await;
+    assert_eq!(init_resp.status, 200);
+    let mcp_sid = init_resp
+        .headers
+        .get("mcp-session-id")
+        .expect("Mcp-Session-Id header")
+        .clone();
+    assert!(!mcp_sid.is_empty());
+    let init_val: Value = serde_json::from_slice(&init_resp.body).unwrap();
+    assert_eq!(init_val["result"]["protocolVersion"], "2025-03-26");
+
+    // 4. Streamable HTTP: notification -> 202 Accepted
+    let notif_body = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+    }))
+    .unwrap();
+    let notif_resp = http_request(
+        addr,
+        "POST",
+        "/mcp",
+        &[
+            ("Content-Type", "application/json"),
+            ("Mcp-Session-Id", &mcp_sid),
+        ],
+        &notif_body,
+    )
+    .await;
+    assert_eq!(notif_resp.status, 202);
+
+    // 5. Streamable HTTP: tools/call get_skill & screenshot
+    let skill_call = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": { "name": "get_skill", "arguments": { "section": "overview" } }
+    }))
+    .unwrap();
+    let skill_resp = http_request(
+        addr,
+        "POST",
+        "/mcp",
+        &[
+            ("Content-Type", "application/json"),
+            ("Mcp-Session-Id", &mcp_sid),
+        ],
+        &skill_call,
+    )
+    .await;
+    assert_eq!(skill_resp.status, 200);
+    let skill_val: Value = serde_json::from_slice(&skill_resp.body).unwrap();
+    assert!(
+        skill_val["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Quick Workflow & MCP Tool Overview")
+    );
+
+    let shot_call = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": { "name": "screenshot", "arguments": {} }
+    }))
+    .unwrap();
+    let shot_resp = http_request(
+        addr,
+        "POST",
+        "/mcp",
+        &[
+            ("Content-Type", "application/json"),
+            ("Mcp-Session-Id", &mcp_sid),
+        ],
+        &shot_call,
+    )
+    .await;
+    assert_eq!(shot_resp.status, 200);
+    let shot_val: Value = serde_json::from_slice(&shot_resp.body).unwrap();
+    let img_b64 = shot_val["result"]["content"][1]["data"].as_str().unwrap();
+    let img_bytes = BASE64_STANDARD.decode(img_b64).unwrap();
+    assert!(img_bytes.starts_with(PNG_SIG));
+
+    // 6. DELETE /mcp
+    let del_resp = http_request(
+        addr,
+        "DELETE",
+        "/mcp",
+        &[("Mcp-Session-Id", &mcp_sid)],
+        b"",
+    )
+    .await;
+    assert_eq!(del_resp.status, 200);
+    let del_val: Value = serde_json::from_slice(&del_resp.body).unwrap();
+    assert_eq!(del_val["ok"], true);
+    assert_eq!(del_val["deleted"], true);
+
+    // 6b. POST /mcp with deleted Mcp-Session-Id -> 404 Not Found
+    let stale_ping = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "ping"
+    }))
+    .unwrap();
+    let stale_resp = http_request(
+        addr,
+        "POST",
+        "/mcp",
+        &[
+            ("Content-Type", "application/json"),
+            ("Mcp-Session-Id", &mcp_sid),
+        ],
+        &stale_ping,
+    )
+    .await;
+    assert_eq!(stale_resp.status, 404);
+
+    // 6c. POST /mcp with unknown Mcp-Session-Id -> 404 Not Found
+    let unknown_resp = http_request(
+        addr,
+        "POST",
+        "/mcp",
+        &[
+            ("Content-Type", "application/json"),
+            ("Mcp-Session-Id", "mcp-does-not-exist"),
+        ],
+        &stale_ping,
+    )
+    .await;
+    assert_eq!(unknown_resp.status, 404);
+
+    // 6d. Stateless POST /mcp without Mcp-Session-Id -> 200 OK without issuing a session header
+    let stateless_resp = http_request(
+        addr,
+        "POST",
+        "/mcp",
+        &[("Content-Type", "application/json")],
+        &stale_ping,
+    )
+    .await;
+    assert_eq!(stateless_resp.status, 200);
+    assert!(!stateless_resp.headers.contains_key("mcp-session-id"));
+
+    // 7. Legacy SSE: GET /sse + POST /messages?sessionId=<id>
+    let mut sse_stream = TcpStream::connect(addr).await.expect("connect /sse");
+    sse_stream
+        .write_all(b"GET /sse HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\n\r\n")
+        .await
+        .unwrap();
+    sse_stream.flush().await.unwrap();
+
+    let mut sse_reader = BufReader::new(sse_stream);
+    let mut line = String::new();
+    // Read HTTP response headers until blank line.
+    let mut status_ok = false;
+    loop {
+        line.clear();
+        sse_reader.read_line(&mut line).await.unwrap();
+        if line.starts_with("HTTP/1.1 200") {
+            status_ok = true;
+        }
+        if line == "\r\n" || line == "\n" {
+            break;
+        }
+    }
+    assert!(status_ok, "expected 200 OK on /sse");
+
+    // Read SSE lines until we receive the `endpoint` data line (skipping chunked framing lines).
+    let mut endpoint_path = None;
+    for _ in 0..16 {
+        line.clear();
+        sse_reader.read_line(&mut line).await.unwrap();
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("data:") {
+            let candidate = rest.trim();
+            if candidate.starts_with("/messages?sessionId=") {
+                endpoint_path = Some(candidate.to_string());
+                break;
+            }
+        }
+    }
+    let endpoint = endpoint_path.expect("legacy SSE endpoint event");
+
+    // Send a JSON-RPC ping to POST /messages?sessionId=...
+    let ping_body = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 99,
+        "method": "ping"
+    }))
+    .unwrap();
+    let msg_resp = http_request(
+        addr,
+        "POST",
+        &endpoint,
+        &[("Content-Type", "application/json")],
+        &ping_body,
+    )
+    .await;
+    assert_eq!(msg_resp.status, 202);
+
+    // Read the JSON-RPC response pushed back over the SSE stream.
+    let mut sse_msg = None;
+    for _ in 0..16 {
+        line.clear();
+        sse_reader.read_line(&mut line).await.unwrap();
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("data:") {
+            let payload = rest.trim();
+            if let Ok(v) = serde_json::from_str::<Value>(payload) {
+                sse_msg = Some(v);
+                break;
+            }
+        }
+    }
+    let received = sse_msg.expect("legacy SSE JSON-RPC message event");
+    assert_eq!(received["id"], 99);
+    assert_eq!(received["result"], json!({}));
+
+    server_task.abort();
+}
+
+
+#[test]
+fn skill_md_custom_board_toml_is_valid_and_has_no_mcp_setup_noise() {
+    // Must not teach MCP server startup/installation/transport setup.
+    for forbidden in [
+        "mcpServers",
+        "--transport",
+        "--print-skill",
+        "--export-skill",
+        "microemu mcp",
+        "/api/screenshot",
+    ] {
+        assert!(
+            !SKILL_MD.contains(forbidden),
+            "SKILL_MD should not contain MCP server setup noise: {forbidden:?}"
+        );
+    }
+
+    // m5stopwatch resolution must match boards/m5stopwatch.toml (468x468).
+    assert!(SKILL_MD.contains("468×468") || SKILL_MD.contains("468x468"));
+    assert!(!SKILL_MD.contains("466×466") && !SKILL_MD.contains("466x466"));
+
+    // Extract the full custom board TOML block (containing `[board]`) from SKILL_MD and validate it.
+    let mut toml_blocks = Vec::new();
+    let mut rest = SKILL_MD;
+    while let Some(start) = rest.find("```toml\n") {
+        let after_fence = &rest[start + "```toml\n".len()..];
+        let end = after_fence
+            .find("\n```")
+            .expect("closing fence for toml block in SKILL_MD");
+        toml_blocks.push(&after_fence[..end]);
+        rest = &after_fence[end + 4..];
+    }
+
+    let custom_board_toml = toml_blocks
+        .into_iter()
+        .find(|block| block.contains("[board]") && block.contains("[soc]"))
+        .expect("SKILL_MD must include a complete custom board ```toml example");
+
+    let cfg = parse_board_toml(custom_board_toml)
+        .expect("SKILL_MD custom board TOML must parse cleanly");
+    let cpus = CpuBackendRegistry::with_builtins();
+    let backend = cpus
+        .get(&cfg.soc.chip)
+        .expect("SKILL_MD custom board chip must be a registered CPU backend");
+    validate_board(&cfg, backend)
+        .expect("SKILL_MD custom board TOML must pass validate_board");
+    Machine::build_offline(cfg, &cpus)
+        .expect("SKILL_MD custom board TOML must instantiate all peripherals offline");
+}
+
+#[tokio::test]
+async fn monotonic_uart_cursor_across_wrap_and_wait_for_uart_next_line() {
+    let server = Arc::new(McpServer::new(McpServerConfig {
+        boards_dir: workspace_boards_dir(),
+        esp_emu_bin: PathBuf::from("esp-emu"),
+        default_ui_addr: None,
+    }));
+
+    let machine = build_offline_stopwatch();
+    let handle = machine.handle();
+    server
+        .attach_offline_session(Some("uart-wrap".to_string()), machine)
+        .await
+        .expect("attach uart-wrap");
+
+    // Push 2050 lines so the 2000-line ring buffer wraps and drops the first 50 lines.
+    for i in 0..2050u64 {
+        handle.push_uart_line(format!("boot-line-{i}"));
+    }
+
+    // 1. Reading from cursor 0 reports monotonic total=2050, dropped=50, next_line=2050.
+    let resp1 = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "get_uart_logs",
+                "arguments": { "session_id": "uart-wrap", "since_line": 0 }
+            }
+        }))
+        .await
+        .expect("get_uart_logs reply");
+    let body1: Value =
+        serde_json::from_str(resp1["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(body1["total_lines"], 2050);
+    assert_eq!(body1["dropped_lines"], 50);
+    assert_eq!(body1["next_line"], 2050);
+    assert_eq!(body1["matched_count"], 2000);
+    let lines1 = body1["lines"].as_array().unwrap();
+    assert_eq!(lines1.first().unwrap(), "boot-line-50");
+    assert_eq!(lines1.last().unwrap(), "boot-line-2049");
+
+    // 2. Push 3 more lines (indices 2050, 2051, 2052) and read from previous next_line=2050.
+    handle.push_uart_line("MILESTONE_A");
+    handle.push_uart_line("after-a-1");
+    handle.push_uart_line("MILESTONE_B");
+
+    let resp2 = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "get_uart_logs",
+                "arguments": { "session_id": "uart-wrap", "since_line": 2050 }
+            }
+        }))
+        .await
+        .expect("incremental get_uart_logs reply");
+    let body2: Value =
+        serde_json::from_str(resp2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(body2["total_lines"], 2053);
+    assert_eq!(body2["dropped_lines"], 53);
+    assert_eq!(body2["next_line"], 2053);
+    assert_eq!(
+        body2["lines"],
+        json!(["MILESTONE_A", "after-a-1", "MILESTONE_B"])
+    );
+
+    // 3. wait_for_uart matching MILESTONE_A (index 2050) must return matched_line_index=2050
+    //    and next_line=2051 (never skipping after-a-1 or MILESTONE_B!).
+    let wait1 = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "wait_for_uart",
+                "arguments": {
+                    "session_id": "uart-wrap",
+                    "pattern": "MILESTONE_A",
+                    "since_line": 2040,
+                    "timeout_ms": 500
+                }
+            }
+        }))
+        .await
+        .expect("wait_for_uart MILESTONE_A reply");
+    let wbody1: Value =
+        serde_json::from_str(wait1["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(wbody1["matched"], true);
+    assert_eq!(wbody1["matched_line"], "MILESTONE_A");
+    assert_eq!(wbody1["matched_line_index"], 2050);
+    assert_eq!(wbody1["next_line"], 2051);
+    assert_eq!(wbody1["total_lines"], 2053);
+    assert_eq!(wbody1["dropped_lines"], 53);
+
+    // 4. Subsequent wait_for_uart using next_line=2051 immediately finds MILESTONE_B at index 2052.
+    let wait2 = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "wait_for_uart",
+                "arguments": {
+                    "session_id": "uart-wrap",
+                    "pattern": "MILESTONE_B",
+                    "since_line": wbody1["next_line"],
+                    "timeout_ms": 500
+                }
+            }
+        }))
+        .await
+        .expect("wait_for_uart MILESTONE_B reply");
+    let wbody2: Value =
+        serde_json::from_str(wait2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(wbody2["matched"], true);
+    assert_eq!(wbody2["matched_line"], "MILESTONE_B");
+    assert_eq!(wbody2["matched_line_index"], 2052);
+    assert_eq!(wbody2["next_line"], 2053);
+}
+
+#[tokio::test]
+async fn jsonrpc_missing_method_and_response_objects_and_duplicate_session_id() {
+    let server = McpServer::new(McpServerConfig {
+        boards_dir: workspace_boards_dir(),
+        esp_emu_bin: PathBuf::from("esp-emu"),
+        default_ui_addr: None,
+    });
+
+    // Empty object `{}` -> JSON-RPC -32600 Invalid Request with id=null.
+    let empty_reply = server
+        .handle_value(json!({}))
+        .await
+        .expect("empty object must return Invalid Request error");
+    assert_eq!(empty_reply["id"], Value::Null);
+    assert_eq!(empty_reply["error"]["code"], -32600);
+
+    // Object with id but missing method -> JSON-RPC -32600 echoing id.
+    let no_method_reply = server
+        .handle_value(json!({ "jsonrpc": "2.0", "id": 7 }))
+        .await
+        .expect("request without method must return Invalid Request error");
+    assert_eq!(no_method_reply["id"], 7);
+    assert_eq!(no_method_reply["error"]["code"], -32600);
+
+    // JSON-RPC 2.0 response objects (having `result` or `error` without `method`) -> ignored (None).
+    assert!(
+        server
+            .handle_value(json!({ "jsonrpc": "2.0", "id": 1, "result": {} }))
+            .await
+            .is_none()
+    );
+    assert!(
+        server
+            .handle_value(json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "error": { "code": -32000, "message": "peer error" }
+            }))
+            .await
+            .is_none()
+    );
+
+    // Duplicate session_id rejected in attach_offline_session.
+    let sid = server
+        .attach_offline_session(Some("dup-session".to_string()), build_offline_stopwatch())
+        .await
+        .expect("first attach succeeds");
+    assert_eq!(sid, "dup-session");
+
+    let dup_err = server
+        .attach_offline_session(Some("dup-session".to_string()), build_offline_stopwatch())
+        .await
+        .unwrap_err();
+    assert!(
+        dup_err.to_string().contains("already exists"),
+        "unexpected duplicate session error: {dup_err}"
+    );
+}

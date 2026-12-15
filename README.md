@@ -27,7 +27,8 @@ microemu
 │   ├── microemu-cosim             # Protobuf wire client (--cosim-tcp), host control (--control-tcp), esp-emu runner
 │   ├── microemu-peripherals       # Reusable protocol-accurate IC models (displays, touch, PMICs, IOEs, sensors, audio, LoRa, NFC, IR, servos, camera)
 │   ├── microemu-machine           # Machine orchestrator + Virtual Expander Pin Graph (M5PM1/M5IOE1/AW9523 -> downstream ICs)
-│   ├── microemu-ui                # Embedded Web UI + REST API (live display, touch, buttons, sensors, LEDs, LoRa/NFC/IR injectors, UART log)
+│   ├── microemu-ui                # Embedded Web UI + REST API (live display, screenshots, touch, buttons, sensors, LEDs, LoRa/NFC/IR injectors, UART log)
+│   ├── microemu-mcp               # Model Context Protocol (MCP) server (stdio + Streamable HTTP / legacy SSE) & shipped Agent Skill (`SKILL.md`)
 │   └── microemu-cli               # CLI binary (`microemu`) & integration tests
 ```
 
@@ -56,7 +57,29 @@ microemu
    ```
    Open `http://127.0.0.1:8080` in your browser for the live interactive display, touch, buttons, sensors, LEDs, wireless injectors, and UART console.
 
+   The embedded REST API also supports scripted screenshot capture via `/api/screenshot`:
+   - `GET /api/screenshot` — Returns PNG (`?display=<id>&wait_idle=true&min_generation=N&timeout_ms=5000&download=true`) or JSON metadata + base64 PNG (`?format=json`).
+   - `POST /api/screenshot` — Accepts JSON `{ "display", "wait_idle", "min_generation", "timeout_ms", "save_path", "include_base64" }` and optionally writes the PNG directly to `save_path`.
+
 4. Run the full test suite (including live `esp-emu` co-simulation registration across all 6 boards):
    ```sh
    cargo test --workspace
    ```
+
+## MCP Server & Agent Skill
+
+`microemu` ships an integrated [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server and an embedded Agent Skill (`SKILL.md`) so AI agents can configure boards, launch ESP32 firmware, inspect UART logs, capture native PNG screenshots, simulate touch/buttons/sensors, and drive GDB debugging.
+
+- **Local stdio transport (default, for Claude Desktop / Cursor / Windsurf / CLI MCP clients):**
+  ```sh
+  microemu mcp --transport stdio
+  ```
+- **HTTP transport (Streamable HTTP at `/mcp`, legacy SSE at `/sse` + `/messages`, `/health`, `/skill`):**
+  ```sh
+  microemu mcp --transport http --bind 127.0.0.1:8090 --path /mcp
+  ```
+- **Print or export the shipped Agent Skill (`SKILL.md`):**
+  ```sh
+  microemu mcp --print-skill
+  microemu mcp --export-skill ~/.agents/skills/microemu
+  ```

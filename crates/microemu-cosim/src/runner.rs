@@ -2,6 +2,7 @@ use anyhow::{Context, Result, bail};
 use microemu_core::{CpuBackend, EmulatorLaunchSpec};
 use std::collections::VecDeque;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -15,6 +16,7 @@ pub struct EspEmuRunner {
     pub cosim_addr: String,
     pub control_addr: Option<String>,
     pub uart_lines: Arc<Mutex<VecDeque<String>>>,
+    pub uart_total_lines: Arc<AtomicU64>,
 }
 
 impl EspEmuRunner {
@@ -41,9 +43,11 @@ impl EspEmuRunner {
         })?;
 
         let uart_lines = Arc::new(Mutex::new(VecDeque::with_capacity(1024)));
+        let uart_total_lines = Arc::new(AtomicU64::new(0));
 
         if let Some(stdout) = child.stdout.take() {
             let log_buf = Arc::clone(&uart_lines);
+            let total_lines = Arc::clone(&uart_total_lines);
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stdout).lines();
                 while let Ok(Some(line)) = reader.next_line().await {
@@ -52,6 +56,7 @@ impl EspEmuRunner {
                         guard.pop_front();
                     }
                     guard.push_back(line);
+                    total_lines.fetch_add(1, Ordering::Release);
                 }
             });
         }
@@ -88,6 +93,7 @@ impl EspEmuRunner {
             cosim_addr,
             control_addr: spec.control_tcp_addr.clone(),
             uart_lines,
+            uart_total_lines,
         })
     }
 

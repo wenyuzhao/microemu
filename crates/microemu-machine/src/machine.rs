@@ -1,4 +1,4 @@
-use crate::snapshot::{DisplayMeta, MachineSnapshot};
+use crate::snapshot::{DisplayMeta, MachineSnapshot, Screenshot, ScreenshotOptions};
 use anyhow::{Context, Result, anyhow};
 use microemu_config::{BoardConfig, StorageConfig, validate_board};
 use microemu_core::{
@@ -12,6 +12,7 @@ use microemu_cosim::{ControlClient, CosimConnection, EspEmuRunner, build_claims}
 use microemu_peripherals::build_peripheral;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::mpsc;
@@ -63,7 +64,9 @@ struct SharedState {
     id_to_index: HashMap<String, usize>,
     virtual_pin_routes: HashMap<(String, u8), Vec<usize>>,
     event_log: VecDeque<String>,
+    event_total_count: u64,
     uart_lines: Arc<Mutex<VecDeque<String>>>,
+    uart_total_lines: Arc<AtomicU64>,
     /// Per-peripheral outbound action queues sent to each peripheral's `CosimConnection`.
     outbound_tx: HashMap<usize, mpsc::UnboundedSender<proto::EmulatorMessage>>,
     dvp_sessions: HashMap<usize, u32>,
@@ -93,6 +96,7 @@ impl SharedState {
             self.event_log.pop_front();
         }
         self.event_log.push_back(msg);
+        self.event_total_count = self.event_total_count.saturating_add(1);
     }
 
     fn dispatch_actions(&mut self, source_idx: usize, actions: Vec<PeripheralAction>) {
@@ -172,6 +176,16 @@ impl SharedState {
             .position(|p| p.framebuffer().is_some())
     }
 
+    fn display_index(&self, display_id: Option<&str>) -> Option<usize> {
+        match display_id {
+            Some(id) => {
+                let &idx = self.id_to_index.get(id)?;
+                self.peripherals[idx].framebuffer().map(|_| idx)
+            }
+            None => self.primary_display_index(),
+        }
+    }
+
     fn snapshot(&self) -> MachineSnapshot {
         let display = self.primary_display_index().and_then(|idx| {
             let p = &self.peripherals[idx];
@@ -194,7 +208,11 @@ impl SharedState {
             })
         });
         let peripherals = self.peripherals.iter().map(|p| p.snapshot()).collect();
-        let uart_lines = self.uart_lines.lock().unwrap().iter().cloned().collect();
+        let (uart_lines, uart_total_lines) = {
+            let guard = self.uart_lines.lock().unwrap();
+            let total = self.uart_total_lines.load(Ordering::Acquire);
+            (guard.iter().cloned().collect(), total)
+        };
         MachineSnapshot {
             board: self.board.board.clone(),
             chip: self.board.soc.chip.clone(),
@@ -205,6 +223,8 @@ impl SharedState {
             peripherals,
             event_log: self.event_log.iter().cloned().collect(),
             uart_lines,
+            event_total_count: self.event_total_count,
+            uart_total_lines,
         }
     }
 }
@@ -222,11 +242,101 @@ impl MachineHandle {
         self.state.lock().unwrap().snapshot()
     }
 
+    pub fn board_config(&self) -> BoardConfig {
+        self.state.lock().unwrap().board.clone()
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.state.lock().unwrap().running
+    }
+
+    pub fn primary_touch_id(&self) -> Option<String> {
+        let guard = self.state.lock().unwrap();
+        if let Some(ref tid) = guard.board.ui.primary_touch {
+            return Some(tid.clone());
+        }
+        guard
+            .peripherals
+            .iter()
+            .find(|p| p.info().category == "touch")
+            .map(|p| p.info().id)
+    }
+
+    pub fn display_ids(&self) -> Vec<String> {
+        let guard = self.state.lock().unwrap();
+        guard
+            .peripherals
+            .iter()
+            .filter(|p| p.framebuffer().is_some())
+            .map(|p| p.info().id)
+            .collect()
+    }
+
     pub fn primary_display_generation(&self) -> Option<u64> {
         let guard = self.state.lock().unwrap();
         let idx = guard.primary_display_index()?;
         let fb = guard.peripherals[idx].framebuffer()?;
         Some(fb.generation)
+    }
+
+    /// Lightweight display status query without cloning the full snapshot or encoding a PNG.
+    /// Returns `(peripheral_id, generation, refresh_count, busy, sim_time_ns)`.
+    pub fn display_status(
+        &self,
+        display_id: Option<&str>,
+    ) -> Option<(String, u64, u64, bool, u64)> {
+        let guard = self.state.lock().unwrap();
+        let idx = guard.display_index(display_id)?;
+        let p = &guard.peripherals[idx];
+        let fb = p.framebuffer()?;
+        Some((
+            p.info().id,
+            fb.generation,
+            fb.refresh_count,
+            fb.busy,
+            guard.sim_time_ns,
+        ))
+    }
+
+    /// Return `(total_pushed, lines)` for the UART ring buffer without cloning the full snapshot.
+    pub fn uart_lines_window(&self) -> (u64, Vec<String>) {
+        let (uart_buf, uart_total) = {
+            let guard = self.state.lock().unwrap();
+            (
+                Arc::clone(&guard.uart_lines),
+                Arc::clone(&guard.uart_total_lines),
+            )
+        };
+        let buf = uart_buf.lock().unwrap();
+        let total = uart_total.load(Ordering::Acquire);
+        (total, buf.iter().cloned().collect())
+    }
+
+    /// Return `(total_pushed, lines)` for the host event log ring buffer without cloning the full snapshot.
+    pub fn event_log_window(&self) -> (u64, Vec<String>) {
+        let guard = self.state.lock().unwrap();
+        (
+            guard.event_total_count,
+            guard.event_log.iter().cloned().collect(),
+        )
+    }
+
+    /// Append a line into the UART ring buffer using the same 2000-line cap and monotonic counter
+    /// as `EspEmuRunner` (useful for offline tests and synthetic UART injection).
+    pub fn push_uart_line(&self, line: impl Into<String>) {
+        let (uart_buf, uart_total) = {
+            let guard = self.state.lock().unwrap();
+            (
+                Arc::clone(&guard.uart_lines),
+                Arc::clone(&guard.uart_total_lines),
+            )
+        };
+        let mut buf = uart_buf.lock().unwrap();
+        if buf.len() >= 2000 {
+            buf.pop_front();
+        }
+        buf.push_back(line.into());
+        uart_total.fetch_add(1, Ordering::Release);
     }
 
     pub fn primary_frame_png(&self) -> Result<Option<(u64, Vec<u8>)>> {
@@ -242,7 +352,94 @@ impl MachineHandle {
         Ok(Some((generation, png)))
     }
 
+    pub fn screenshot(&self, display_id: Option<&str>) -> Result<Option<Screenshot>> {
+        let guard = self.state.lock().unwrap();
+        let Some(idx) = guard.display_index(display_id) else {
+            return Ok(None);
+        };
+        let p = &guard.peripherals[idx];
+        let Some(fb) = p.framebuffer() else {
+            return Ok(None);
+        };
+        let png = fb.encode_png()?;
+        let is_primary = guard.primary_display_index() == Some(idx);
+        Ok(Some(Screenshot {
+            board_id: guard.board.board.id.clone(),
+            peripheral_id: p.info().id,
+            width: fb.width,
+            height: fb.height,
+            kind: fb.kind,
+            shape: if is_primary {
+                guard.board.ui.shape
+            } else {
+                fb.shape
+            },
+            rotation: if is_primary {
+                guard.board.ui.rotation
+            } else {
+                0
+            },
+            generation: fb.generation,
+            refresh_count: fb.refresh_count,
+            busy: fb.busy,
+            sim_time_ns: guard.sim_time_ns,
+            png,
+        }))
+    }
+
+    pub async fn capture_screenshot(&self, opts: ScreenshotOptions) -> Result<Option<Screenshot>> {
+        if opts.wait_idle || opts.min_generation.is_some() {
+            let timeout_ms = if opts.timeout_ms == 0 {
+                5000
+            } else {
+                opts.timeout_ms
+            };
+            let deadline = Instant::now() + std::time::Duration::from_millis(timeout_ms);
+            loop {
+                let status = {
+                    let guard = self.state.lock().unwrap();
+                    guard
+                        .display_index(opts.display_id.as_deref())
+                        .and_then(|idx| guard.peripherals[idx].framebuffer())
+                        .map(|fb| (fb.busy, fb.generation))
+                };
+                let Some((busy, generation)) = status else {
+                    return Ok(None);
+                };
+                let idle_ok = !opts.wait_idle || !busy;
+                let gen_ok = opts.min_generation.is_none_or(|g| generation >= g);
+                if idle_ok && gen_ok {
+                    break;
+                }
+                let now = Instant::now();
+                if now >= deadline {
+                    break;
+                }
+                let sleep_for = std::time::Duration::from_millis(25)
+                    .min(deadline.saturating_duration_since(now));
+                tokio::time::sleep(sleep_for).await;
+            }
+        }
+        self.screenshot(opts.display_id.as_deref())
+    }
+
+    pub async fn control_command(&self, cmd: &str) -> Result<String> {
+        if let Some(ref addr) = self.control_addr {
+            return ControlClient::new(addr).command(cmd).await;
+        }
+        Err(anyhow!("control TCP is not configured for this session"))
+    }
+
     pub fn send_peripheral_command(&self, peripheral_id: String, command: HostCommand) -> Result<()> {
+        if !self
+            .state
+            .lock()
+            .unwrap()
+            .id_to_index
+            .contains_key(&peripheral_id)
+        {
+            return Err(anyhow!("unknown peripheral '{peripheral_id}'"));
+        }
         self.cmd_tx
             .send(MachineCommand::Peripheral {
                 peripheral_id,
@@ -303,6 +500,7 @@ impl Machine {
         }
 
         let uart_lines = Arc::new(Mutex::new(VecDeque::with_capacity(512)));
+        let uart_total_lines = Arc::new(AtomicU64::new(0));
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let state = Arc::new(Mutex::new(SharedState {
             board,
@@ -315,7 +513,9 @@ impl Machine {
             id_to_index,
             virtual_pin_routes,
             event_log: VecDeque::with_capacity(200),
+            event_total_count: 0,
             uart_lines,
+            uart_total_lines,
             outbound_tx: HashMap::new(),
             dvp_sessions: HashMap::new(),
         }));
@@ -408,7 +608,11 @@ impl Machine {
             };
 
             let r = EspEmuRunner::spawn(backend, &spec).await?;
-            machine.state.lock().unwrap().uart_lines = Arc::clone(&r.uart_lines);
+            {
+                let mut guard = machine.state.lock().unwrap();
+                guard.uart_lines = Arc::clone(&r.uart_lines);
+                guard.uart_total_lines = Arc::clone(&r.uart_total_lines);
+            }
             Some(r)
         };
 

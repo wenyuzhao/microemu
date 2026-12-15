@@ -1,12 +1,22 @@
 use anyhow::{Context, Result, anyhow};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use microemu_config::{BoardConfig, discover_boards, load_board_file, validate_board};
 use microemu_core::CpuBackendRegistry;
 use microemu_machine::{Machine, MachineLaunchOptions};
+use microemu_mcp::{
+    McpServer, McpServerConfig, SKILL_MD, export_skill, serve_http, serve_stdio,
+};
 use microemu_ui::serve_ui;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum McpTransport {
+    Stdio,
+    Http,
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -15,9 +25,10 @@ use tracing_subscriber::EnvFilter;
     about = "Modular ESP32-S3 full-machine emulator powered by espressif/esp-emulator"
 )]
 struct Cli {
-    /// Directory containing declarative `.toml` board configuration files.
-    #[arg(long, default_value = "boards", global = true)]
-    boards_dir: PathBuf,
+    /// Directory containing declarative `.toml` board configuration files
+    /// (defaults to `$MICROEMU_BOARDS_DIR` or `boards`).
+    #[arg(long, global = true)]
+    boards_dir: Option<PathBuf>,
 
     #[command(subcommand)]
     command: Commands,
@@ -91,6 +102,30 @@ enum Commands {
         #[arg(last = true)]
         extra_args: Vec<String>,
     },
+    /// Start the Model Context Protocol (MCP) server or export the shipped Agent Skill.
+    Mcp {
+        /// Transport mode (`stdio` for local MCP clients, `http` for Streamable HTTP + legacy SSE).
+        #[arg(short, long, value_enum, default_value_t = McpTransport::Stdio)]
+        transport: McpTransport,
+        /// Bind address when `--transport http` is selected.
+        #[arg(long, default_value = "127.0.0.1:8090")]
+        bind: String,
+        /// Streamable HTTP MCP endpoint path when `--transport http` is selected.
+        #[arg(long, default_value = "/mcp")]
+        path: String,
+        /// Default path to the `esp-emu` binary.
+        #[arg(long, default_value = "esp-emu")]
+        esp_emu: PathBuf,
+        /// Default Web UI bind address for sessions launched via MCP (`none` to disable).
+        #[arg(long, default_value = "none")]
+        ui: String,
+        /// Print the shipped Agent Skill (`SKILL.md`) to stdout and exit.
+        #[arg(long)]
+        print_skill: bool,
+        /// Write the shipped Agent Skill to `<DIR>/SKILL.md` and exit.
+        #[arg(long, value_name = "DIR")]
+        export_skill: Option<PathBuf>,
+    },
 }
 
 fn resolve_board(boards_dir: &Path, spec: &str) -> Result<BoardConfig> {
@@ -119,29 +154,60 @@ fn resolve_esp_emu_bin(explicit: &Path) -> PathBuf {
         return explicit.to_path_buf();
     }
     if explicit == Path::new("esp-emu")
-        && let Ok(home) = std::env::var("HOME") {
-            let candidate = PathBuf::from(home).join(".local/bin/esp-emu");
-            if candidate.exists() {
-                return candidate;
-            }
+        && let Ok(home) = std::env::var("HOME")
+    {
+        let candidate = PathBuf::from(home).join(".local/bin/esp-emu");
+        if candidate.exists() {
+            return candidate;
         }
+    }
     explicit.to_path_buf()
+}
+
+fn init_tracing(stderr_only: bool) {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    if stderr_only {
+        tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(std::io::stderr)
+            .init();
+    } else {
+        tracing_subscriber::fmt().with_env_filter(filter).init();
+    }
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
-
+    // Parse CLI arguments BEFORE initializing tracing so `mcp --transport stdio`
+    // and `--print-skill` never emit log lines onto stdout.
     let cli = Cli::parse();
+
+    match &cli.command {
+        Commands::Mcp {
+            print_skill,
+            export_skill: export_dir,
+            ..
+        } => {
+            if !*print_skill && export_dir.is_none() {
+                init_tracing(true);
+            }
+        }
+        _ => init_tracing(false),
+    }
+
     let cpus = CpuBackendRegistry::with_builtins();
+    let boards_dir = cli
+        .boards_dir
+        .or_else(|| {
+            std::env::var_os("MICROEMU_BOARDS_DIR")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(|| PathBuf::from("boards"));
 
     match cli.command {
         Commands::ListBoards => {
-            let boards = discover_boards(&cli.boards_dir)?;
+            let boards = discover_boards(&boards_dir)?;
             println!("{:<16} {:<24} {:<10} PERIPHERALS", "ID", "NAME", "SOC");
             println!("{}", "-".repeat(72));
             for (_path, cfg) in boards {
@@ -155,7 +221,10 @@ async fn main() -> Result<()> {
             }
         }
         Commands::ListCpus => {
-            println!("{:<12} {:<12} {:<14} {:<6} MAX_GPIO", "ID", "NAME", "ARCH", "CORES");
+            println!(
+                "{:<12} {:<12} {:<14} {:<6} MAX_GPIO",
+                "ID", "NAME", "ARCH", "CORES"
+            );
             println!("{}", "-".repeat(60));
             for d in cpus.supported_chips() {
                 println!(
@@ -165,14 +234,17 @@ async fn main() -> Result<()> {
             }
         }
         Commands::Inspect { board, json } => {
-            let cfg = resolve_board(&cli.boards_dir, &board)?;
+            let cfg = resolve_board(&boards_dir, &board)?;
             let machine = Machine::build_offline(cfg.clone(), &cpus)?;
             let snap = machine.handle().snapshot();
             if json {
                 println!("{}", serde_json::to_string_pretty(&snap)?);
             } else {
                 println!("Board: {} ({})", cfg.board.name, cfg.board.id);
-                println!("SoC:   {} ({}MB Flash, {}MB {:?} PSRAM)", cfg.soc.chip, cfg.soc.flash_mb, cfg.soc.psram_mb, cfg.soc.psram_mode);
+                println!(
+                    "SoC:   {} ({}MB Flash, {}MB {:?} PSRAM)",
+                    cfg.soc.chip, cfg.soc.flash_mb, cfg.soc.psram_mb, cfg.soc.psram_mode
+                );
                 println!("Desc:  {}", cfg.board.description);
                 println!("Storage: {} slot(s)", cfg.storage.len());
                 println!("Peripherals ({}):", snap.peripherals.len());
@@ -182,9 +254,12 @@ async fn main() -> Result<()> {
             }
         }
         Commands::ValidateAll => {
-            let boards = discover_boards(&cli.boards_dir)?;
+            let boards = discover_boards(&boards_dir)?;
             if boards.is_empty() {
-                return Err(anyhow!("no .toml boards found in '{}'", cli.boards_dir.display()));
+                return Err(anyhow!(
+                    "no .toml boards found in '{}'",
+                    boards_dir.display()
+                ));
             }
             for (path, cfg) in boards {
                 let backend = cpus.get(&cfg.soc.chip)?;
@@ -218,7 +293,7 @@ async fn main() -> Result<()> {
             wifi_password,
             extra_args,
         } => {
-            let cfg = resolve_board(&cli.boards_dir, &board)?;
+            let cfg = resolve_board(&boards_dir, &board)?;
             let esp_emu_bin = resolve_esp_emu_bin(&esp_emu);
             let opts = MachineLaunchOptions {
                 esp_emu_bin,
@@ -268,6 +343,66 @@ async fn main() -> Result<()> {
             machine.run().await?;
             if let Some(t) = ui_task {
                 t.abort();
+            }
+        }
+        Commands::Mcp {
+            transport,
+            bind,
+            path,
+            esp_emu,
+            ui,
+            print_skill,
+            export_skill: export_dir,
+        } => {
+            if print_skill {
+                print!("{SKILL_MD}");
+                return Ok(());
+            }
+            if let Some(dir) = export_dir {
+                let written = export_skill(&dir)?;
+                println!("Exported microemu Agent Skill to {}", written.display());
+                return Ok(());
+            }
+
+            let default_ui_addr = if ui.eq_ignore_ascii_case("none") || ui.trim().is_empty() {
+                None
+            } else {
+                Some(ui)
+            };
+
+            let server = Arc::new(McpServer::new(McpServerConfig {
+                boards_dir,
+                esp_emu_bin: resolve_esp_emu_bin(&esp_emu),
+                default_ui_addr,
+            }));
+
+            match transport {
+                McpTransport::Stdio => {
+                    let serve_server = Arc::clone(&server);
+                    tokio::select! {
+                        res = serve_stdio(serve_server) => {
+                            server.shutdown().await;
+                            res?;
+                        }
+                        _ = tokio::signal::ctrl_c() => {
+                            info!("received Ctrl-C, shutting down MCP stdio server and active sessions...");
+                            server.shutdown().await;
+                        }
+                    }
+                }
+                McpTransport::Http => {
+                    let serve_server = Arc::clone(&server);
+                    tokio::select! {
+                        res = serve_http(&bind, serve_server, &path) => {
+                            server.shutdown().await;
+                            res?;
+                        }
+                        _ = tokio::signal::ctrl_c() => {
+                            info!("received Ctrl-C, shutting down MCP HTTP server and active sessions...");
+                            server.shutdown().await;
+                        }
+                    }
+                }
             }
         }
     }

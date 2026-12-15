@@ -1,3 +1,3 @@
 pub mod web;
 
-pub use web::serve_ui;
+pub use web::{build_router, serve_ui, serve_ui_on_listener};

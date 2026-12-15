@@ -89,6 +89,7 @@
     <span class="badge" id="ws-badge">CONNECTING</span>
   </div>
   <div class="row" style="margin:0">
+    <button onclick="takeScreenshot()">Screenshot</button>
     <button onclick="resetChip(false)">Hard Reset</button>
     <button onclick="resetChip(true)">Soft Reset</button>
   </div>
@@ -143,6 +144,29 @@ async function resetChip(soft) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ soft })
   });
+}
+
+async function takeScreenshot() {
+  const resp = await fetch('/api/screenshot?download=1');
+  if (!resp.ok) {
+    console.error('Screenshot failed:', resp.status, await resp.text());
+    return;
+  }
+  const disp = resp.headers.get('Content-Disposition') || '';
+  const match = disp.match(/filename="?([^";]+)"?/i);
+  const filename = match ? match[1] : 'microemu-screenshot.png';
+  const blob = await resp.blob();
+  const url = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 }
 
 function screenCoords(evt) {

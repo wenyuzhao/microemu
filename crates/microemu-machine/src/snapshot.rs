@@ -31,4 +31,32 @@ pub struct MachineSnapshot {
     pub peripherals: Vec<PeripheralSnapshot>,
     pub event_log: Vec<String>,
     pub uart_lines: Vec<String>,
+    #[serde(default)]
+    pub event_total_count: u64,
+    #[serde(default)]
+    pub uart_total_lines: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Screenshot {
+    pub board_id: String,
+    pub peripheral_id: String,
+    pub width: u32,
+    pub height: u32,
+    pub kind: DisplayKind,
+    pub shape: DisplayShape,
+    pub rotation: u16,
+    pub generation: u64,
+    pub refresh_count: u64,
+    pub busy: bool,
+    pub sim_time_ns: u64,
+    pub png: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ScreenshotOptions {
+    pub display_id: Option<String>,
+    pub wait_idle: bool,
+    pub min_generation: Option<u64>,
+    pub timeout_ms: u64,
 }
