@@ -1,4 +1,4 @@
-use microemu_mcp::SKILL_MD;
+use microemu_server::SKILL_MD;
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -13,11 +13,11 @@ fn workspace_boards_dir() -> PathBuf {
 }
 
 #[test]
-fn cli_mcp_print_skill() {
+fn cli_serve_print_skill() {
     let output = Command::new(microemu_bin())
-        .args(["mcp", "--print-skill"])
+        .args(["serve", "--print-skill"])
         .output()
-        .expect("run microemu mcp --print-skill");
+        .expect("run microemu serve --print-skill");
     assert!(
         output.status.success(),
         "stderr: {}",
@@ -29,7 +29,7 @@ fn cli_mcp_print_skill() {
 }
 
 #[test]
-fn cli_mcp_export_skill() {
+fn cli_serve_export_skill() {
     let tmp_dir = std::env::temp_dir().join(format!(
         "microemu-cli-export-skill-{}",
         std::process::id()
@@ -37,10 +37,10 @@ fn cli_mcp_export_skill() {
     let _ = std::fs::remove_dir_all(&tmp_dir);
 
     let output = Command::new(microemu_bin())
-        .args(["mcp", "--export-skill"])
+        .args(["serve", "--export-skill"])
         .arg(&tmp_dir)
         .output()
-        .expect("run microemu mcp --export-skill");
+        .expect("run microemu serve --export-skill");
     assert!(
         output.status.success(),
         "stderr: {}",
@@ -56,17 +56,17 @@ fn cli_mcp_export_skill() {
 }
 
 #[test]
-fn cli_mcp_stdio_pure_jsonrpc_stdout() {
+fn cli_serve_stdio_pure_jsonrpc_stdout() {
     let mut child = Command::new(microemu_bin())
         .arg("--boards-dir")
         .arg(workspace_boards_dir())
-        .args(["mcp", "--transport", "stdio"])
+        .args(["serve", "--transport", "stdio"])
         .env("RUST_LOG", "debug")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn microemu mcp --transport stdio");
+        .expect("spawn microemu serve --transport stdio");
 
     let mut stdin = child.stdin.take().expect("stdin");
     let requests = [
@@ -128,7 +128,7 @@ fn cli_mcp_stdio_pure_jsonrpc_stdout() {
     assert_eq!(responses[0]["id"], 1);
     assert_eq!(responses[0]["result"]["protocolVersion"], "2025-03-26");
     assert_eq!(responses[1]["id"], 2);
-    assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 20);
+    assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 24);
     assert_eq!(responses[2]["id"], 3);
     assert!(
         responses[2]["result"]["content"][0]["text"]
@@ -137,7 +137,6 @@ fn cli_mcp_stdio_pure_jsonrpc_stdout() {
             .contains("How to Run ESP32 Firmware")
     );
 }
-
 
 #[test]
 fn cli_microemu_boards_dir_env_overrides_cwd_boards() {
@@ -168,8 +167,6 @@ chip = "esp32s3"
         .output()
         .expect("run microemu list-boards with MICROEMU_BOARDS_DIR");
 
-    let _ = std::fs::remove_dir_all(&tmp_dir);
-
     assert!(
         output.status.success(),
         "stderr: {}",
@@ -178,12 +175,26 @@ chip = "esp32s3"
     let stdout = String::from_utf8(output.stdout).expect("utf8 stdout");
     assert!(
         stdout.contains("env-override-board"),
-        "expected env-override-board in stdout:
-{stdout}"
+        "expected env-override-board in stdout:\n{stdout}"
     );
     assert!(
         !stdout.contains("m5stopwatch"),
-        "did not expect default ./boards entries when MICROEMU_BOARDS_DIR is set:
-{stdout}"
+        "did not expect default ./boards entries when MICROEMU_BOARDS_DIR is set:\n{stdout}"
     );
+
+    // Explicit `--boards-dir` flag must override MICROEMU_BOARDS_DIR.
+    let flag_output = Command::new(microemu_bin())
+        .current_dir(&workspace_root)
+        .env("MICROEMU_BOARDS_DIR", &tmp_dir)
+        .arg("--boards-dir")
+        .arg(workspace_boards_dir())
+        .arg("list-boards")
+        .output()
+        .expect("run microemu --boards-dir list-boards");
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+
+    assert!(flag_output.status.success());
+    let flag_stdout = String::from_utf8(flag_output.stdout).expect("utf8 stdout");
+    assert!(flag_stdout.contains("m5stopwatch"));
+    assert!(!flag_stdout.contains("env-override-board"));
 }

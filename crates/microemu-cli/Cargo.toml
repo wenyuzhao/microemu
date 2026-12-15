@@ -21,4 +21,4 @@ microemu-cosim.workspace = true
 microemu-peripherals.workspace = true
 microemu-machine.workspace = true
 microemu-ui.workspace = true
-microemu-mcp.workspace = true
+microemu-server.workspace = true

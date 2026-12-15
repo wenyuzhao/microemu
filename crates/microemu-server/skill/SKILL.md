@@ -27,6 +27,7 @@ Use this end-to-end loop when testing or debugging ESP32 firmware:
 | **Session Lifecycle** | `start_machine`, `list_sessions`, `reset_machine`, `control_command`, `stop_machine` |
 | **Inspection & Sync** | `screenshot`, `wait_for_display`, `get_state`, `get_crash_report`, `get_uart_logs`, `get_event_logs`, `wait_for_uart` |
 | **Inputs & Peripherals** | `touch`, `button`, `send_peripheral_command` |
+| **Virtual SD Card (FAT32)** | `sd_list_files`, `sd_read_file`, `sd_write_file`, `sd_delete_file` |
 
 Useful MCP resources: `skill://microemu/SKILL.md`, `microemu://boards`, `microemu://sessions`, `microemu://session/active/state`, and `microemu://session/active/screenshot.png`.
 
@@ -298,13 +299,16 @@ Call `start_machine` (ports for `cosim_tcp`, `control_tcp`, and `gdb_port: 0` ar
   - Extensible:
     - `{ "cmd": "custom", "action": "my_action", "args": {} }`
 
-### 4. Hardware Control & Reset
+### 4. Hardware Control, Reset & Virtual SD Card
 
 - `reset_machine`: `{ "soft": false }` (hard reset via `--control-tcp`) or `{ "soft": true }` (software reset).
 - `control_command`: raw `esp-emu --control-tcp` commands:
   - `{ "command": "ping" }`
   - `{ "command": "en low" }` / `{ "command": "en high" }` (hold or release CHIP_EN reset pin)
   - `{ "command": "sd eject" }` / `{ "command": "sd insert /path/to/sd.img,cs=4" }`
+- **Virtual FAT32 SD Card** (`sd_list_files`, `sd_read_file`, `sd_write_file`, `sd_delete_file`):
+  - `sd_write_file` creates and attaches a 64 MiB FAT32 SD image automatically if none is attached, writes UTF-8 or base64 data (creating parent directories), and remounts the live SD card (`remount: true` by default) so firmware sees updated files immediately.
+  - `sd_list_files` (`path`, `recursive`), `sd_read_file` (`path`, optional `encoding: "utf8" | "base64"`), and `sd_delete_file` (`path`, `remount`) inspect and maintain SD contents without external mount tools.
 
 ### 5. Automatic Crash Detection & Symbolized Stack Traces (`get_crash_report`)
 

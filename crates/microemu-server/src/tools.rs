@@ -1,14 +1,15 @@
-use crate::session::{SessionManager, SessionStatus, StartMachineRequest};
+use crate::sdcard;
+use crate::session::{SessionContext, SessionManager, SessionStatus, StartMachineRequest};
 use crate::skill::get_skill_section;
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use microemu_config::{discover_boards, load_board_file, parse_board_toml, validate_board};
+use microemu_config::{load_board_file, parse_board_toml, validate_board};
 use microemu_core::{CpuBackendRegistry, HostCommand};
 use microemu_machine::{Machine, ScreenshotOptions};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const MAX_WAIT_TIMEOUT_MS: u64 = 60_000;
@@ -62,7 +63,7 @@ pub enum ToolDispatchError {
     UnknownTool(String),
 }
 
-/// Return the MCP `tools/list` definitions for all 20 tools.
+/// Return the MCP `tools/list` definitions for all 24 tools.
 pub fn tool_definitions() -> Vec<Value> {
     vec![
         json!({
@@ -148,17 +149,33 @@ pub fn tool_definitions() -> Vec<Value> {
                         "type": "string",
                         "description": "Path to merged flash firmware image (.bin or .hex)."
                     },
+                    "firmware_upload_id": {
+                        "type": "string",
+                        "description": "Optional uploaded firmware artifact ID from the server artifact store (alternative to 'firmware')."
+                    },
                     "elf": {
                         "type": "string",
                         "description": "Optional application .elf file for backtrace/GDB symbols."
+                    },
+                    "elf_upload_id": {
+                        "type": "string",
+                        "description": "Optional uploaded ELF artifact ID from the server artifact store (alternative to 'elf')."
                     },
                     "efuse": {
                         "type": "string",
                         "description": "Optional eFuse binary file."
                     },
+                    "efuse_upload_id": {
+                        "type": "string",
+                        "description": "Optional uploaded eFuse artifact ID from the server artifact store (alternative to 'efuse')."
+                    },
                     "sd_image": {
                         "type": "string",
                         "description": "Optional raw SD card image file."
+                    },
+                    "sd_upload_id": {
+                        "type": "string",
+                        "description": "Optional uploaded or generated SD image artifact ID from the server artifact store (alternative to 'sd_image')."
                     },
                     "esp_emu": {
                         "type": "string",
@@ -367,6 +384,10 @@ pub fn tool_definitions() -> Vec<Value> {
                     "elf": {
                         "type": "string",
                         "description": "Optional path to an application ELF binary to (re-)symbolize stack trace addresses on demand."
+                    },
+                    "elf_upload_id": {
+                        "type": "string",
+                        "description": "Optional uploaded ELF artifact ID to (re-)symbolize stack trace addresses on demand."
                     },
                     "include_logs": {
                         "type": "boolean",
@@ -612,6 +633,103 @@ pub fn tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "sd_list_files",
+            "description": "List files and directories inside the session's virtual FAT32 SD card image.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session_id": {
+                        "type": "string",
+                        "description": "Optional session ID (defaults to active session)."
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "Directory path inside the FAT32 volume (default: '/')."
+                    },
+                    "recursive": {
+                        "type": "boolean",
+                        "description": "List all nested directories and files recursively (default: false)."
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "sd_read_file",
+            "description": "Read a file from the session's virtual FAT32 SD card image (auto UTF-8 or base64).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["path"],
+                "properties": {
+                    "session_id": {
+                        "type": "string",
+                        "description": "Optional session ID (defaults to active session)."
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "Absolute or relative file path inside the FAT32 volume (e.g. '/config.json')."
+                    },
+                    "encoding": {
+                        "type": "string",
+                        "enum": ["utf8", "base64"],
+                        "description": "Output encoding: 'utf8' or 'base64'. Defaults to 'utf8' if valid UTF-8, otherwise 'base64'."
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "sd_write_file",
+            "description": "Write a file into the session's virtual FAT32 SD card image (auto-creates and attaches a 64 MiB FAT32 SD image if none is attached) and optionally remounts live esp-emu.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["path", "content"],
+                "properties": {
+                    "session_id": {
+                        "type": "string",
+                        "description": "Optional session ID (defaults to active session)."
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "Target file path inside the FAT32 volume (e.g. '/data/test.txt'). Parent directories are created automatically."
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "File contents encoded according to 'encoding'."
+                    },
+                    "encoding": {
+                        "type": "string",
+                        "enum": ["utf8", "base64"],
+                        "description": "Input content encoding: 'utf8' (default) or 'base64'."
+                    },
+                    "remount": {
+                        "type": "boolean",
+                        "description": "Eject and re-insert the SD card on live esp-emu after writing so firmware sees the updated volume (default: true)."
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "sd_delete_file",
+            "description": "Delete a file or directory recursively from the session's virtual FAT32 SD card image and optionally remount live esp-emu.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["path"],
+                "properties": {
+                    "session_id": {
+                        "type": "string",
+                        "description": "Optional session ID (defaults to active session)."
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "Target file or directory path inside the FAT32 volume."
+                    },
+                    "remount": {
+                        "type": "boolean",
+                        "description": "Eject and re-insert the SD card on live esp-emu after deleting (default: true)."
+                    }
+                }
+            }
+        }),
     ]
 }
 
@@ -648,6 +766,10 @@ pub async fn call_tool(
         "touch" => tool_touch(sessions, args).await,
         "button" => tool_button(sessions, args).await,
         "send_peripheral_command" => tool_send_peripheral_command(sessions, args).await,
+        "sd_list_files" => tool_sd_list_files(sessions, args).await,
+        "sd_read_file" => tool_sd_read_file(sessions, args).await,
+        "sd_write_file" => tool_sd_write_file(sessions, args).await,
+        "sd_delete_file" => tool_sd_delete_file(sessions, args).await,
         other => return Err(ToolDispatchError::UnknownTool(other.to_string())),
     };
 
@@ -674,9 +796,9 @@ fn tool_get_skill(args: Value) -> Result<ToolCallOutcome> {
     )))
 }
 
-fn tool_list_boards(sessions: &SessionManager) -> Result<ToolCallOutcome> {
+pub(crate) fn list_boards_json(sessions: &SessionManager) -> Result<Value> {
     let boards_dir = sessions.resolve_boards_dir();
-    let discovered = discover_boards(&boards_dir)?;
+    let discovered = sessions.discover_all_boards()?;
     let boards: Vec<Value> = discovered
         .into_iter()
         .map(|(path, cfg)| {
@@ -691,6 +813,7 @@ fn tool_list_boards(sessions: &SessionManager) -> Result<ToolCallOutcome> {
                 "psram_mb": cfg.soc.psram_mb,
                 "primary_display": cfg.ui.primary_display,
                 "primary_touch": cfg.ui.primary_touch,
+                "peripheral_count": cfg.peripherals.len(),
                 "peripherals_count": cfg.peripherals.len(),
                 "storage_count": cfg.storage.len(),
                 "path": path.display().to_string(),
@@ -698,14 +821,18 @@ fn tool_list_boards(sessions: &SessionManager) -> Result<ToolCallOutcome> {
         })
         .collect();
 
-    Ok(ToolCallOutcome::json_pretty(&json!({
+    Ok(json!({
         "boards_dir": boards_dir.display().to_string(),
         "count": boards.len(),
         "boards": boards,
-    })))
+    }))
 }
 
-fn tool_list_cpus() -> Result<ToolCallOutcome> {
+fn tool_list_boards(sessions: &SessionManager) -> Result<ToolCallOutcome> {
+    Ok(ToolCallOutcome::json_pretty(&list_boards_json(sessions)?))
+}
+
+pub(crate) fn list_cpus_json() -> Value {
     let cpus = CpuBackendRegistry::with_builtins();
     let mut chips: Vec<Value> = cpus
         .supported_chips()
@@ -718,10 +845,14 @@ fn tool_list_cpus() -> Result<ToolCallOutcome> {
             .cmp(&b.get("id").and_then(Value::as_str))
     });
 
-    Ok(ToolCallOutcome::json_pretty(&json!({
+    json!({
         "count": chips.len(),
         "cpus": chips,
-    })))
+    })
+}
+
+fn tool_list_cpus() -> Result<ToolCallOutcome> {
+    Ok(ToolCallOutcome::json_pretty(&list_cpus_json()))
 }
 
 #[derive(Debug, Deserialize)]
@@ -731,21 +862,8 @@ struct InspectBoardArgs {
 
 fn tool_inspect_board(sessions: &SessionManager, args: Value) -> Result<ToolCallOutcome> {
     let parsed: InspectBoardArgs = parse_args(args)?;
-    let cfg = sessions.resolve_board(&parsed.board)?;
-    let cpus = CpuBackendRegistry::with_builtins();
-    let machine = Machine::build_offline(cfg.clone(), &cpus)?;
-    let snap = machine.handle().snapshot();
-
-    Ok(ToolCallOutcome::json_pretty(&json!({
-        "board": cfg.board,
-        "soc": cfg.soc,
-        "ui": cfg.ui,
-        "buses": cfg.buses,
-        "storage": cfg.storage,
-        "network": cfg.network,
-        "display": snap.display,
-        "peripherals": snap.peripherals,
-    })))
+    let inspected = sessions.inspect_board_with_toml(&parsed.board)?;
+    Ok(ToolCallOutcome::json_pretty(&inspected))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1043,40 +1161,66 @@ async fn tool_get_state(sessions: &SessionManager, args: Value) -> Result<ToolCa
 struct GetCrashReportArgs {
     session_id: Option<String>,
     elf: Option<String>,
+    elf_upload_id: Option<String>,
     include_logs: Option<bool>,
 }
 
-async fn tool_get_crash_report(sessions: &SessionManager, args: Value) -> Result<ToolCallOutcome> {
-    let parsed: GetCrashReportArgs = parse_args(args)?;
-    let ctx = sessions.get_session(parsed.session_id.as_deref()).await?;
-
-    let elf_override = parsed
-        .elf
-        .as_deref()
+pub(crate) fn crash_report_json(
+    sessions: &SessionManager,
+    ctx: &SessionContext,
+    elf: Option<&str>,
+    elf_upload_id: Option<&str>,
+    include_logs: bool,
+) -> Result<Value> {
+    let elf_override: Option<PathBuf> = if let Some(uid) = elf_upload_id
         .map(str::trim)
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+    {
+        let rec = sessions
+            .artifacts()
+            .get(uid)
+            .ok_or_else(|| anyhow!("elf_upload_id '{uid}' not found in artifact store"))?;
+        Some(rec.path)
+    } else {
+        elf.map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    };
 
-    let mut crash = match elf_override {
-        Some(elf) => ctx
+    let mut crash = match elf_override.as_deref() {
+        Some(elf_path) => ctx
             .handle
-            .analyze_crash_with_elf(Some(Path::new(elf)))
+            .analyze_crash_with_elf(Some(elf_path))
             .or_else(|| ctx.last_crash()),
         None => ctx.last_crash(),
     };
 
-    if !parsed.include_logs.unwrap_or(true)
+    if !include_logs
         && let Some(ref mut report) = crash
     {
         report.uart_tail.clear();
         report.stderr_tail.clear();
     }
 
-    Ok(ToolCallOutcome::json_pretty(&json!({
+    Ok(json!({
         "crashed": crash.is_some(),
         "session_id": ctx.session_id,
         "status": ctx.status(),
         "crash": crash,
-    })))
+    }))
+}
+
+async fn tool_get_crash_report(sessions: &SessionManager, args: Value) -> Result<ToolCallOutcome> {
+    let parsed: GetCrashReportArgs = parse_args(args)?;
+    let ctx = sessions.get_session(parsed.session_id.as_deref()).await?;
+    let val = crash_report_json(
+        sessions,
+        &ctx,
+        parsed.elf.as_deref(),
+        parsed.elf_upload_id.as_deref(),
+        parsed.include_logs.unwrap_or(true),
+    )?;
+    Ok(ToolCallOutcome::json_pretty(&val))
 }
 
 #[derive(Clone, Copy)]
@@ -1095,6 +1239,62 @@ struct GetLogsArgs {
     case_sensitive: bool,
 }
 
+pub(crate) fn query_logs_json(
+    ctx: &SessionContext,
+    is_event: bool,
+    tail: Option<usize>,
+    since_line: Option<u64>,
+    filter: Option<&str>,
+    case_sensitive: bool,
+) -> Value {
+    let (total_pushed, all) = if is_event {
+        ctx.handle.event_log_window()
+    } else {
+        ctx.handle.uart_lines_window()
+    };
+
+    let base_index = total_pushed.saturating_sub(all.len() as u64);
+    let since = since_line.unwrap_or(0);
+    let start = since
+        .saturating_sub(base_index)
+        .min(all.len() as u64) as usize;
+
+    let filter_needle = filter.filter(|s| !s.is_empty()).map(|s| {
+        if case_sensitive {
+            s.to_string()
+        } else {
+            s.to_ascii_lowercase()
+        }
+    });
+
+    let mut matched: Vec<String> = all[start..]
+        .iter()
+        .filter(|line| match &filter_needle {
+            None => true,
+            Some(needle) if case_sensitive => line.contains(needle.as_str()),
+            Some(needle) => line.to_ascii_lowercase().contains(needle.as_str()),
+        })
+        .cloned()
+        .collect();
+
+    let matched_count = matched.len();
+    if let Some(tail) = tail
+        && matched.len() > tail
+    {
+        let drop_n = matched.len() - tail;
+        matched.drain(0..drop_n);
+    }
+
+    json!({
+        "session_id": ctx.session_id,
+        "lines": matched,
+        "total_lines": total_pushed,
+        "dropped_lines": base_index,
+        "next_line": total_pushed,
+        "matched_count": matched_count,
+    })
+}
+
 async fn tool_get_logs(
     sessions: &SessionManager,
     args: Value,
@@ -1102,55 +1302,15 @@ async fn tool_get_logs(
 ) -> Result<ToolCallOutcome> {
     let parsed: GetLogsArgs = parse_args(args)?;
     let ctx = sessions.get_session(parsed.session_id.as_deref()).await?;
-    let (total_pushed, all) = match kind {
-        LogKind::Uart => ctx.handle.uart_lines_window(),
-        LogKind::Event => ctx.handle.event_log_window(),
-    };
-
-    let base_index = total_pushed.saturating_sub(all.len() as u64);
-    let since = parsed.since_line.unwrap_or(0);
-    let start = since
-        .saturating_sub(base_index)
-        .min(all.len() as u64) as usize;
-
-    let filter_needle = parsed
-        .filter
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .map(|s| {
-            if parsed.case_sensitive {
-                s.to_string()
-            } else {
-                s.to_ascii_lowercase()
-            }
-        });
-
-    let mut matched: Vec<String> = all[start..]
-        .iter()
-        .filter(|line| match &filter_needle {
-            None => true,
-            Some(needle) if parsed.case_sensitive => line.contains(needle.as_str()),
-            Some(needle) => line.to_ascii_lowercase().contains(needle.as_str()),
-        })
-        .cloned()
-        .collect();
-
-    let matched_count = matched.len();
-    if let Some(tail) = parsed.tail
-        && matched.len() > tail
-    {
-        let drop_n = matched.len() - tail;
-        matched.drain(0..drop_n);
-    }
-
-    Ok(ToolCallOutcome::json_pretty(&json!({
-        "session_id": ctx.session_id,
-        "lines": matched,
-        "total_lines": total_pushed,
-        "dropped_lines": base_index,
-        "next_line": total_pushed,
-        "matched_count": matched_count,
-    })))
+    let val = query_logs_json(
+        &ctx,
+        matches!(kind, LogKind::Event),
+        parsed.tail,
+        parsed.since_line,
+        parsed.filter.as_deref(),
+        parsed.case_sensitive,
+    );
+    Ok(ToolCallOutcome::json_pretty(&val))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1166,18 +1326,22 @@ struct WaitForUartArgs {
     case_sensitive: bool,
 }
 
-async fn tool_wait_for_uart(sessions: &SessionManager, args: Value) -> Result<ToolCallOutcome> {
-    let parsed: WaitForUartArgs = parse_args(args)?;
-    if parsed.pattern.is_empty() {
+pub(crate) async fn wait_for_uart_json(
+    ctx: &SessionContext,
+    pattern: &str,
+    since_line: Option<u64>,
+    timeout_ms: Option<u64>,
+    case_sensitive: bool,
+) -> Result<Value> {
+    if pattern.is_empty() {
         bail!("pattern must not be empty");
     }
-    let ctx = sessions.get_session(parsed.session_id.as_deref()).await?;
-    let timeout_ms = parsed.timeout_ms.unwrap_or(10_000).min(MAX_WAIT_TIMEOUT_MS);
-    let start_idx = parsed.since_line.unwrap_or(0);
-    let needle = if parsed.case_sensitive {
-        parsed.pattern.clone()
+    let timeout_ms = timeout_ms.unwrap_or(10_000).min(MAX_WAIT_TIMEOUT_MS);
+    let start_idx = since_line.unwrap_or(0);
+    let needle = if case_sensitive {
+        pattern.to_string()
     } else {
-        parsed.pattern.to_ascii_lowercase()
+        pattern.to_ascii_lowercase()
     };
 
     let started = Instant::now();
@@ -1192,7 +1356,7 @@ async fn tool_wait_for_uart(sessions: &SessionManager, args: Value) -> Result<To
 
         if start_offset < lines.len() {
             for (offset, line) in lines[start_offset..].iter().enumerate() {
-                let is_match = if parsed.case_sensitive {
+                let is_match = if case_sensitive {
                     line.contains(&needle)
                 } else {
                     line.to_ascii_lowercase().contains(&needle)
@@ -1201,10 +1365,10 @@ async fn tool_wait_for_uart(sessions: &SessionManager, args: Value) -> Result<To
                     let buf_idx = start_offset + offset;
                     let matched_line_index = base_index + buf_idx as u64;
                     let next_line = matched_line_index.saturating_add(1);
-                    return Ok(ToolCallOutcome::json_pretty(&json!({
+                    return Ok(json!({
                         "matched": true,
                         "session_id": ctx.session_id,
-                        "pattern": parsed.pattern,
+                        "pattern": pattern,
                         "matched_line": line,
                         "matched_line_index": matched_line_index,
                         "matched_index": matched_line_index,
@@ -1212,7 +1376,7 @@ async fn tool_wait_for_uart(sessions: &SessionManager, args: Value) -> Result<To
                         "dropped_lines": base_index,
                         "next_line": next_line,
                         "elapsed_ms": started.elapsed().as_millis() as u64,
-                    })));
+                    }));
                 }
             }
         }
@@ -1221,12 +1385,12 @@ async fn tool_wait_for_uart(sessions: &SessionManager, args: Value) -> Result<To
         if matches!(status, SessionStatus::Exited | SessionStatus::Failed { .. }) {
             let tail_start = lines.len().saturating_sub(20);
             let crash = ctx.last_crash();
-            return Ok(ToolCallOutcome::json_pretty(&json!({
+            return Ok(json!({
                 "matched": false,
                 "session_exited": true,
                 "session_status": status,
                 "session_id": ctx.session_id,
-                "pattern": parsed.pattern,
+                "pattern": pattern,
                 "matched_line": Value::Null,
                 "matched_line_index": Value::Null,
                 "matched_index": Value::Null,
@@ -1236,17 +1400,17 @@ async fn tool_wait_for_uart(sessions: &SessionManager, args: Value) -> Result<To
                 "elapsed_ms": started.elapsed().as_millis() as u64,
                 "recent_lines": &lines[tail_start..],
                 "crash": crash,
-            })));
+            }));
         }
 
         let now = Instant::now();
         if now >= deadline {
             let tail_start = lines.len().saturating_sub(20);
-            return Ok(ToolCallOutcome::json_pretty(&json!({
+            return Ok(json!({
                 "matched": false,
                 "session_exited": false,
                 "session_id": ctx.session_id,
-                "pattern": parsed.pattern,
+                "pattern": pattern,
                 "matched_line": Value::Null,
                 "matched_line_index": Value::Null,
                 "matched_index": Value::Null,
@@ -1255,12 +1419,26 @@ async fn tool_wait_for_uart(sessions: &SessionManager, args: Value) -> Result<To
                 "next_line": total_pushed,
                 "elapsed_ms": started.elapsed().as_millis() as u64,
                 "recent_lines": &lines[tail_start..],
-            })));
+            }));
         }
 
         let sleep_for = Duration::from_millis(25).min(deadline.saturating_duration_since(now));
         tokio::time::sleep(sleep_for).await;
     }
+}
+
+async fn tool_wait_for_uart(sessions: &SessionManager, args: Value) -> Result<ToolCallOutcome> {
+    let parsed: WaitForUartArgs = parse_args(args)?;
+    let ctx = sessions.get_session(parsed.session_id.as_deref()).await?;
+    let val = wait_for_uart_json(
+        &ctx,
+        &parsed.pattern,
+        parsed.since_line,
+        parsed.timeout_ms,
+        parsed.case_sensitive,
+    )
+    .await?;
+    Ok(ToolCallOutcome::json_pretty(&val))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1274,11 +1452,15 @@ struct WaitForDisplayArgs {
     timeout_ms: Option<u64>,
 }
 
-async fn tool_wait_for_display(sessions: &SessionManager, args: Value) -> Result<ToolCallOutcome> {
-    let parsed: WaitForDisplayArgs = parse_args(args)?;
-    let ctx = sessions.get_session(parsed.session_id.as_deref()).await?;
-    let wait_idle = parsed.wait_idle.unwrap_or(true);
-    let timeout_ms = parsed.timeout_ms.unwrap_or(10_000).min(MAX_WAIT_TIMEOUT_MS);
+pub(crate) async fn wait_for_display_json(
+    ctx: &SessionContext,
+    display_id: Option<&str>,
+    min_generation: Option<u64>,
+    wait_change: bool,
+    wait_idle: bool,
+    timeout_ms: Option<u64>,
+) -> Result<Value> {
+    let timeout_ms = timeout_ms.unwrap_or(10_000).min(MAX_WAIT_TIMEOUT_MS);
 
     let read_display_status = |display_id: Option<&str>| -> Result<(String, u64, u64, bool, u64)> {
         ctx.handle.display_status(display_id).ok_or_else(|| {
@@ -1291,8 +1473,8 @@ async fn tool_wait_for_display(sessions: &SessionManager, args: Value) -> Result
         })
     };
 
-    let (_, initial_gen, _, _, _) = read_display_status(parsed.display_id.as_deref())?;
-    let target_gen = match (parsed.wait_change, parsed.min_generation) {
+    let (_, initial_gen, _, _, _) = read_display_status(display_id)?;
+    let target_gen = match (wait_change, min_generation) {
         (true, Some(mg)) => Some(mg.max(initial_gen.saturating_add(1))),
         (true, None) => Some(initial_gen.saturating_add(1)),
         (false, mg) => mg,
@@ -1302,12 +1484,11 @@ async fn tool_wait_for_display(sessions: &SessionManager, args: Value) -> Result
     let deadline = started + Duration::from_millis(timeout_ms);
 
     loop {
-        let (pid, generation, refresh_count, busy, sim_time_ns) =
-            read_display_status(parsed.display_id.as_deref())?;
+        let (pid, generation, refresh_count, busy, sim_time_ns) = read_display_status(display_id)?;
         let idle_ok = !wait_idle || !busy;
         let gen_ok = target_gen.is_none_or(|g| generation >= g);
         if idle_ok && gen_ok {
-            return Ok(ToolCallOutcome::json_pretty(&json!({
+            return Ok(json!({
                 "satisfied": true,
                 "session_id": ctx.session_id,
                 "peripheral_id": pid,
@@ -1316,13 +1497,13 @@ async fn tool_wait_for_display(sessions: &SessionManager, args: Value) -> Result
                 "busy": busy,
                 "sim_time_ns": sim_time_ns,
                 "elapsed_ms": started.elapsed().as_millis() as u64,
-            })));
+            }));
         }
 
         let status = ctx.status();
         if matches!(status, SessionStatus::Exited | SessionStatus::Failed { .. }) {
             let crash = ctx.last_crash();
-            return Ok(ToolCallOutcome::json_pretty(&json!({
+            return Ok(json!({
                 "satisfied": false,
                 "session_exited": true,
                 "session_status": status,
@@ -1335,12 +1516,12 @@ async fn tool_wait_for_display(sessions: &SessionManager, args: Value) -> Result
                 "target_generation": target_gen,
                 "elapsed_ms": started.elapsed().as_millis() as u64,
                 "crash": crash,
-            })));
+            }));
         }
 
         let now = Instant::now();
         if now >= deadline {
-            return Ok(ToolCallOutcome::json_pretty(&json!({
+            return Ok(json!({
                 "satisfied": false,
                 "session_exited": false,
                 "session_id": ctx.session_id,
@@ -1351,7 +1532,7 @@ async fn tool_wait_for_display(sessions: &SessionManager, args: Value) -> Result
                 "sim_time_ns": sim_time_ns,
                 "target_generation": target_gen,
                 "elapsed_ms": started.elapsed().as_millis() as u64,
-            })));
+            }));
         }
 
         let sleep_for = Duration::from_millis(25).min(deadline.saturating_duration_since(now));
@@ -1359,25 +1540,37 @@ async fn tool_wait_for_display(sessions: &SessionManager, args: Value) -> Result
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct TouchArgs {
-    session_id: Option<String>,
-    peripheral_id: Option<String>,
-    action: Option<String>,
-    x: Option<u16>,
-    y: Option<u16>,
-    id: Option<u8>,
-    duration_ms: Option<u32>,
-    zone: Option<u8>,
-    intensity: Option<u8>,
+async fn tool_wait_for_display(sessions: &SessionManager, args: Value) -> Result<ToolCallOutcome> {
+    let parsed: WaitForDisplayArgs = parse_args(args)?;
+    let ctx = sessions.get_session(parsed.session_id.as_deref()).await?;
+    let val = wait_for_display_json(
+        &ctx,
+        parsed.display_id.as_deref(),
+        parsed.min_generation,
+        parsed.wait_change,
+        parsed.wait_idle.unwrap_or(true),
+        parsed.timeout_ms,
+    )
+    .await?;
+    Ok(ToolCallOutcome::json_pretty(&val))
 }
 
-async fn tool_touch(sessions: &SessionManager, args: Value) -> Result<ToolCallOutcome> {
-    let parsed: TouchArgs = parse_args(args)?;
-    let ctx = sessions.get_session(parsed.session_id.as_deref()).await?;
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct TouchRequest {
+    pub session_id: Option<String>,
+    pub peripheral_id: Option<String>,
+    pub action: Option<String>,
+    pub x: Option<u16>,
+    pub y: Option<u16>,
+    pub id: Option<u8>,
+    pub duration_ms: Option<u32>,
+    pub zone: Option<u8>,
+    pub intensity: Option<u8>,
+}
 
-    let peripheral_id = match parsed.peripheral_id.filter(|s| !s.trim().is_empty()) {
+pub(crate) fn apply_touch_json(ctx: &SessionContext, req: TouchRequest) -> Result<Value> {
+    let peripheral_id = match req.peripheral_id.filter(|s| !s.trim().is_empty()) {
         Some(id) => id,
         None => ctx.handle.primary_touch_id().ok_or_else(|| {
             anyhow!(
@@ -1387,7 +1580,7 @@ async fn tool_touch(sessions: &SessionManager, args: Value) -> Result<ToolCallOu
         })?,
     };
 
-    let action = parsed
+    let action = req
         .action
         .as_deref()
         .unwrap_or("tap")
@@ -1396,78 +1589,72 @@ async fn tool_touch(sessions: &SessionManager, args: Value) -> Result<ToolCallOu
 
     let cmd = match action.as_str() {
         "tap" => {
-            let x = parsed.x.ok_or_else(|| anyhow!("touch 'tap' requires 'x'"))?;
-            let y = parsed.y.ok_or_else(|| anyhow!("touch 'tap' requires 'y'"))?;
+            let x = req.x.ok_or_else(|| anyhow!("touch 'tap' requires 'x'"))?;
+            let y = req.y.ok_or_else(|| anyhow!("touch 'tap' requires 'y'"))?;
             HostCommand::TouchTap {
                 x,
                 y,
-                duration_ms: parsed.duration_ms.unwrap_or(60),
+                duration_ms: req.duration_ms.unwrap_or(60),
             }
         }
         "down" => {
-            let x = parsed
-                .x
-                .ok_or_else(|| anyhow!("touch 'down' requires 'x'"))?;
-            let y = parsed
-                .y
-                .ok_or_else(|| anyhow!("touch 'down' requires 'y'"))?;
+            let x = req.x.ok_or_else(|| anyhow!("touch 'down' requires 'x'"))?;
+            let y = req.y.ok_or_else(|| anyhow!("touch 'down' requires 'y'"))?;
             HostCommand::TouchDown {
                 x,
                 y,
-                id: parsed.id.unwrap_or(0),
+                id: req.id.unwrap_or(0),
             }
         }
         "move" => {
-            let x = parsed
-                .x
-                .ok_or_else(|| anyhow!("touch 'move' requires 'x'"))?;
-            let y = parsed
-                .y
-                .ok_or_else(|| anyhow!("touch 'move' requires 'y'"))?;
+            let x = req.x.ok_or_else(|| anyhow!("touch 'move' requires 'x'"))?;
+            let y = req.y.ok_or_else(|| anyhow!("touch 'move' requires 'y'"))?;
             HostCommand::TouchMove {
                 x,
                 y,
-                id: parsed.id.unwrap_or(0),
+                id: req.id.unwrap_or(0),
             }
         }
         "up" => HostCommand::TouchUp {
-            id: parsed.id.unwrap_or(0),
+            id: req.id.unwrap_or(0),
         },
         "zone" => {
-            let zone = parsed
-                .zone
-                .ok_or_else(|| anyhow!("touch 'zone' requires 'zone'"))?;
+            let zone = req.zone.ok_or_else(|| anyhow!("touch 'zone' requires 'zone'"))?;
             HostCommand::TouchZone {
                 zone,
-                intensity: parsed.intensity.unwrap_or(255),
+                intensity: req.intensity.unwrap_or(255),
             }
         }
         other => bail!("unsupported touch action '{other}'; expected tap|down|move|up|zone"),
     };
 
     ctx.send_peripheral_command(peripheral_id.clone(), cmd)?;
-    Ok(ToolCallOutcome::json_pretty(&json!({
+    Ok(json!({
         "ok": true,
         "session_id": ctx.session_id,
         "peripheral_id": peripheral_id,
         "action": action,
-    })))
+    }))
+}
+
+async fn tool_touch(sessions: &SessionManager, args: Value) -> Result<ToolCallOutcome> {
+    let parsed: TouchRequest = parse_args(args)?;
+    let ctx = sessions.get_session(parsed.session_id.as_deref()).await?;
+    let val = apply_touch_json(&ctx, parsed)?;
+    Ok(ToolCallOutcome::json_pretty(&val))
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
-struct ButtonArgs {
-    session_id: Option<String>,
-    peripheral_id: Option<String>,
-    action: Option<String>,
-    duration_ms: Option<u32>,
+pub(crate) struct ButtonRequest {
+    pub session_id: Option<String>,
+    pub peripheral_id: Option<String>,
+    pub action: Option<String>,
+    pub duration_ms: Option<u32>,
 }
 
-async fn tool_button(sessions: &SessionManager, args: Value) -> Result<ToolCallOutcome> {
-    let parsed: ButtonArgs = parse_args(args)?;
-    let ctx = sessions.get_session(parsed.session_id.as_deref()).await?;
-
-    let peripheral_id = match parsed.peripheral_id.filter(|s| !s.trim().is_empty()) {
+pub(crate) fn apply_button_json(ctx: &SessionContext, req: ButtonRequest) -> Result<Value> {
+    let peripheral_id = match req.peripheral_id.filter(|s| !s.trim().is_empty()) {
         Some(id) => id,
         None => {
             let snap = ctx.handle.snapshot();
@@ -1484,7 +1671,7 @@ async fn tool_button(sessions: &SessionManager, args: Value) -> Result<ToolCallO
         }
     };
 
-    let action = parsed
+    let action = req
         .action
         .as_deref()
         .unwrap_or("click")
@@ -1493,7 +1680,7 @@ async fn tool_button(sessions: &SessionManager, args: Value) -> Result<ToolCallO
 
     let cmd = match action.as_str() {
         "click" => HostCommand::ButtonClick {
-            duration_ms: parsed.duration_ms.unwrap_or(80),
+            duration_ms: req.duration_ms.unwrap_or(80),
         },
         "press" => HostCommand::ButtonPress,
         "release" => HostCommand::ButtonRelease,
@@ -1501,12 +1688,19 @@ async fn tool_button(sessions: &SessionManager, args: Value) -> Result<ToolCallO
     };
 
     ctx.send_peripheral_command(peripheral_id.clone(), cmd)?;
-    Ok(ToolCallOutcome::json_pretty(&json!({
+    Ok(json!({
         "ok": true,
         "session_id": ctx.session_id,
         "peripheral_id": peripheral_id,
         "action": action,
-    })))
+    }))
+}
+
+async fn tool_button(sessions: &SessionManager, args: Value) -> Result<ToolCallOutcome> {
+    let parsed: ButtonRequest = parse_args(args)?;
+    let ctx = sessions.get_session(parsed.session_id.as_deref()).await?;
+    let val = apply_button_json(&ctx, parsed)?;
+    Ok(ToolCallOutcome::json_pretty(&val))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1531,5 +1725,210 @@ async fn tool_send_peripheral_command(
         "ok": true,
         "session_id": ctx.session_id,
         "peripheral_id": parsed.peripheral_id,
+    })))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct SdListFilesArgs {
+    session_id: Option<String>,
+    path: Option<String>,
+    recursive: bool,
+}
+
+async fn tool_sd_list_files(sessions: &SessionManager, args: Value) -> Result<ToolCallOutcome> {
+    let parsed: SdListFilesArgs = parse_args(args)?;
+    let ctx = sessions.get_session(parsed.session_id.as_deref()).await?;
+    let dir_path = parsed
+        .path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("/")
+        .to_string();
+
+    let Some(img_path) = ctx.sd_image() else {
+        return Ok(ToolCallOutcome::json_pretty(&json!({
+            "attached": false,
+            "session_id": ctx.session_id,
+            "sd_image": Value::Null,
+            "sd_upload_id": Value::Null,
+            "path": dir_path,
+            "entries": [],
+        })));
+    };
+
+    let recursive = parsed.recursive;
+    let img_clone = img_path.clone();
+    let dir_clone = dir_path.clone();
+    let entries = tokio::task::spawn_blocking(move || {
+        if recursive {
+            sdcard::list_recursive(&img_clone, &dir_clone)
+        } else {
+            sdcard::list_dir(&img_clone, &dir_clone)
+        }
+    })
+    .await
+    .context("SD list task panicked")??;
+
+    Ok(ToolCallOutcome::json_pretty(&json!({
+        "attached": true,
+        "session_id": ctx.session_id,
+        "sd_image": img_path.display().to_string(),
+        "sd_upload_id": ctx.sd_upload_id(),
+        "path": dir_path,
+        "entries": entries,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct SdReadFileArgs {
+    #[serde(default)]
+    session_id: Option<String>,
+    path: String,
+    #[serde(default)]
+    encoding: Option<String>,
+}
+
+async fn tool_sd_read_file(sessions: &SessionManager, args: Value) -> Result<ToolCallOutcome> {
+    let parsed: SdReadFileArgs = parse_args(args)?;
+    let ctx = sessions.get_session(parsed.session_id.as_deref()).await?;
+    let img_path = ctx.sd_image().ok_or_else(|| {
+        anyhow!(
+            "no SD card image attached to session '{}'",
+            ctx.session_id
+        )
+    })?;
+
+    let file_path = parsed.path.clone();
+    let bytes = tokio::task::spawn_blocking(move || sdcard::read_file(&img_path, &file_path))
+        .await
+        .context("SD read task panicked")??;
+
+    let size = bytes.len();
+    let requested_encoding = parsed
+        .encoding
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase());
+
+    let (encoding, content) = match requested_encoding.as_deref() {
+        Some("utf8") => {
+            let text = String::from_utf8(bytes)
+                .context("file is not valid UTF-8 (pass encoding='base64' for binary files)")?;
+            ("utf8", text)
+        }
+        Some("base64") => ("base64", BASE64_STANDARD.encode(&bytes)),
+        None => match String::from_utf8(bytes) {
+            Ok(text) => ("utf8", text),
+            Err(err) => ("base64", BASE64_STANDARD.encode(err.into_bytes())),
+        },
+        Some(other) => bail!("invalid encoding '{other}'; expected 'utf8' or 'base64'"),
+    };
+
+    Ok(ToolCallOutcome::json_pretty(&json!({
+        "session_id": ctx.session_id,
+        "path": parsed.path,
+        "size": size,
+        "encoding": encoding,
+        "content": content,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct SdWriteFileArgs {
+    #[serde(default)]
+    session_id: Option<String>,
+    path: String,
+    content: String,
+    #[serde(default)]
+    encoding: Option<String>,
+    #[serde(default)]
+    remount: Option<bool>,
+}
+
+async fn tool_sd_write_file(sessions: &SessionManager, args: Value) -> Result<ToolCallOutcome> {
+    let parsed: SdWriteFileArgs = parse_args(args)?;
+    let ctx = sessions.get_session(parsed.session_id.as_deref()).await?;
+
+    let encoding = parsed
+        .encoding
+        .as_deref()
+        .unwrap_or("utf8")
+        .trim()
+        .to_ascii_lowercase();
+    let data = match encoding.as_str() {
+        "utf8" => parsed.content.into_bytes(),
+        "base64" => BASE64_STANDARD
+            .decode(parsed.content.trim())
+            .context("invalid base64 content")?,
+        other => bail!("invalid encoding '{other}'; expected 'utf8' or 'base64'"),
+    };
+
+    let (img_path, sd_upload_id) = match ctx.sd_image() {
+        Some(path) => (path, ctx.sd_upload_id()),
+        None => {
+            sessions
+                .attach_or_remount_sd(Some(&ctx.session_id), None, Some(64), false)
+                .await?
+        }
+    };
+
+    let size = data.len();
+    let img_clone = img_path.clone();
+    let file_path = parsed.path.clone();
+    tokio::task::spawn_blocking(move || sdcard::write_file(&img_clone, &file_path, &data))
+        .await
+        .context("SD write task panicked")??;
+
+    if let Some(ref uid) = sd_upload_id {
+        sessions.artifacts().refresh_size(uid);
+    }
+
+    if parsed.remount.unwrap_or(true) {
+        sessions.remount_sd_if_live(Some(&ctx.session_id)).await?;
+    }
+
+    Ok(ToolCallOutcome::json_pretty(&json!({
+        "ok": true,
+        "session_id": ctx.session_id,
+        "path": parsed.path,
+        "size": size,
+        "sd_image": img_path.display().to_string(),
+        "sd_upload_id": sd_upload_id,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct SdDeleteFileArgs {
+    #[serde(default)]
+    session_id: Option<String>,
+    path: String,
+    #[serde(default)]
+    remount: Option<bool>,
+}
+
+async fn tool_sd_delete_file(sessions: &SessionManager, args: Value) -> Result<ToolCallOutcome> {
+    let parsed: SdDeleteFileArgs = parse_args(args)?;
+    let ctx = sessions.get_session(parsed.session_id.as_deref()).await?;
+    let img_path = ctx.sd_image().ok_or_else(|| {
+        anyhow!(
+            "no SD card image attached to session '{}'",
+            ctx.session_id
+        )
+    })?;
+
+    let file_path = parsed.path.clone();
+    tokio::task::spawn_blocking(move || sdcard::delete(&img_path, &file_path))
+        .await
+        .context("SD delete task panicked")??;
+
+    if parsed.remount.unwrap_or(true) {
+        sessions.remount_sd_if_live(Some(&ctx.session_id)).await?;
+    }
+
+    Ok(ToolCallOutcome::json_pretty(&json!({
+        "ok": true,
+        "session_id": ctx.session_id,
+        "path": parsed.path,
     })))
 }

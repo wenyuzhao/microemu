@@ -3,7 +3,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use microemu_config::{BoardConfig, discover_boards, load_board_file, validate_board};
 use microemu_core::CpuBackendRegistry;
 use microemu_machine::{Machine, MachineLaunchOptions};
-use microemu_mcp::{
+use microemu_server::{
     McpServer, McpServerConfig, SKILL_MD, export_skill, serve_http, serve_stdio,
 };
 use microemu_ui::serve_ui;
@@ -102,21 +102,25 @@ enum Commands {
         #[arg(last = true)]
         extra_args: Vec<String>,
     },
-    /// Start the Model Context Protocol (MCP) server or export the shipped Agent Skill.
-    Mcp {
-        /// Transport mode (`stdio` for local MCP clients, `http` for Streamable HTTP + legacy SSE).
-        #[arg(short, long, value_enum, default_value_t = McpTransport::Stdio)]
+    /// Start the unified microemu server (Web UI workbench, REST API, and MCP) or export the shipped Agent Skill.
+    #[command(alias = "mcp")]
+    Serve {
+        /// Transport mode (`http` for Web UI + REST API + Streamable HTTP/SSE MCP, `stdio` for local MCP clients).
+        #[arg(short, long, value_enum, default_value_t = McpTransport::Http)]
         transport: McpTransport,
         /// Bind address when `--transport http` is selected.
         #[arg(long, default_value = "127.0.0.1:8090")]
         bind: String,
         /// Streamable HTTP MCP endpoint path when `--transport http` is selected.
-        #[arg(long, default_value = "/mcp")]
-        path: String,
+        #[arg(long, alias = "path", default_value = "/mcp")]
+        mcp_path: String,
+        /// Directory for uploaded artifacts, saved board TOMLs, and virtual FAT32 SD images.
+        #[arg(long, value_name = "PATH")]
+        uploads_dir: Option<PathBuf>,
         /// Default path to the `esp-emu` binary.
         #[arg(long, default_value = "esp-emu")]
         esp_emu: PathBuf,
-        /// Default Web UI bind address for sessions launched via MCP (`none` to disable).
+        /// Default per-session Web UI bind address for sessions launched via MCP (`none` to disable).
         #[arg(long, default_value = "none")]
         ui: String,
         /// Print the shipped Agent Skill (`SKILL.md`) to stdout and exit.
@@ -178,12 +182,12 @@ fn init_tracing(stderr_only: bool) {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    // Parse CLI arguments BEFORE initializing tracing so `mcp --transport stdio`
+    // Parse CLI arguments BEFORE initializing tracing so `serve --transport stdio`
     // and `--print-skill` never emit log lines onto stdout.
     let cli = Cli::parse();
 
     match &cli.command {
-        Commands::Mcp {
+        Commands::Serve {
             print_skill,
             export_skill: export_dir,
             ..
@@ -349,10 +353,11 @@ async fn main() -> Result<()> {
             }
             run_result?;
         }
-        Commands::Mcp {
+        Commands::Serve {
             transport,
             bind,
-            path,
+            mcp_path,
+            uploads_dir,
             esp_emu,
             ui,
             print_skill,
@@ -378,6 +383,7 @@ async fn main() -> Result<()> {
                 boards_dir,
                 esp_emu_bin: resolve_esp_emu_bin(&esp_emu),
                 default_ui_addr,
+                uploads_dir,
             }));
 
             match transport {
@@ -397,12 +403,12 @@ async fn main() -> Result<()> {
                 McpTransport::Http => {
                     let serve_server = Arc::clone(&server);
                     tokio::select! {
-                        res = serve_http(&bind, serve_server, &path) => {
+                        res = serve_http(&bind, serve_server, &mcp_path) => {
                             server.shutdown().await;
                             res?;
                         }
                         _ = tokio::signal::ctrl_c() => {
-                            info!("received Ctrl-C, shutting down MCP HTTP server and active sessions...");
+                            info!("received Ctrl-C, shutting down microemu HTTP server and active sessions...");
                             server.shutdown().await;
                         }
                     }

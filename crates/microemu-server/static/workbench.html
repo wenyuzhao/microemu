@@ -1,0 +1,4819 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>microemu — Embedded Hardware &amp; Emulator Workbench</title>
+<style>
+  :root {
+    --bg: #0c1017;
+    --bg-elev: #131924;
+    --panel: #171f2e;
+    --panel-2: #1c2638;
+    --border: #2a3548;
+    --border-hi: #3b4b66;
+    --text: #e6edf3;
+    --muted: #8b98ab;
+    --accent: #ff7a1a;
+    --accent-hover: #ff8f3d;
+    --ok: #3fb950;
+    --ok-bg: #122b1c;
+    --err: #f85149;
+    --err-bg: #331619;
+    --warn: #d29922;
+    --warn-bg: #332711;
+    --info: #58a6ff;
+    --info-bg: #14253d;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    font-family: var(--sans);
+    background: var(--bg);
+    color: var(--text);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+
+  /* ---- Header & Navigation ---- */
+  header.topbar {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 18px;
+    background: var(--bg-elev);
+    border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
+  }
+  .brand-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .brand-title {
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .brand-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 3px;
+    background: var(--accent);
+    box-shadow: 0 0 10px rgba(255, 122, 26, 0.55);
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: #232d40;
+    color: #b7c8e0;
+    border: 1px solid var(--border);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .badge.live, .badge.ok { background: var(--ok-bg); color: var(--ok); border-color: #215132; }
+  .badge.busy, .badge.warn { background: var(--warn-bg); color: var(--warn); border-color: #5c4316; }
+  .badge.err { background: var(--err-bg); color: var(--err); border-color: #6b2429; }
+  .badge.info { background: var(--info-bg); color: var(--info); border-color: #244875; }
+  .badge.mono { font-family: var(--mono); font-weight: 500; }
+
+  nav.tabs {
+    display: flex;
+    gap: 6px;
+    background: #0d121b;
+    padding: 4px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+  }
+  .tab-btn {
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--muted);
+    padding: 6px 14px;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 120ms, color 120ms;
+  }
+  .tab-btn:hover { color: var(--text); background: #182132; }
+  .tab-btn.active {
+    background: var(--accent);
+    color: #111;
+    border-color: var(--accent);
+  }
+
+  /* ---- Common Layout & Controls ---- */
+  .tab-panel { display: none; padding: 16px 18px 28px; max-width: 1720px; margin: 0 auto; }
+  .tab-panel.active { display: block; }
+
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .row-between { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    padding: 13px 14px;
+    min-width: 0;
+  }
+  .card-title {
+    margin: 0 0 10px 0;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--accent);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .card-title .sub {
+    color: var(--muted);
+    font-weight: 500;
+    text-transform: none;
+    letter-spacing: 0;
+    font-size: 11px;
+  }
+
+  button {
+    background: #232d40;
+    color: var(--text);
+    border: 1px solid #364560;
+    border-radius: 6px;
+    padding: 6px 11px;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    font-family: inherit;
+    transition: background 100ms, border-color 100ms;
+  }
+  button:hover:not(:disabled) { background: #2c3952; border-color: #4a5e82; }
+  button:disabled { opacity: 0.48; cursor: not-allowed; }
+  button.primary { background: var(--accent); color: #111; border-color: var(--accent); font-weight: 700; }
+  button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+  button.danger { background: #3b191d; color: #ff8e88; border-color: #6b2930; }
+  button.danger:hover:not(:disabled) { background: #4f2026; border-color: #8f353f; }
+  button.ok { background: #163623; color: #6ee787; border-color: #255c3b; }
+  button.ok:hover:not(:disabled) { background: #1d472e; }
+  button.active { background: var(--accent); color: #111; border-color: var(--accent); font-weight: 700; }
+  button.sm { padding: 3px 8px; font-size: 11px; }
+
+  input[type="text"], input[type="number"], input[type="password"], select, textarea {
+    background: #0d121b;
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 9px;
+    font-size: 12px;
+    font-family: inherit;
+    outline: none;
+  }
+  input[type="text"]:focus, input[type="number"]:focus, input[type="password"]:focus, select:focus, textarea:focus {
+    border-color: var(--accent);
+  }
+  input.sm, select.sm { padding: 3px 7px; font-size: 11px; }
+  input.num { width: 72px; font-family: var(--mono); }
+  textarea.code {
+    width: 100%;
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.45;
+    resize: vertical;
+    tab-size: 2;
+  }
+
+  label.field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 11px;
+    color: var(--muted);
+    font-weight: 600;
+  }
+  label.check {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--text);
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .kv { font-size: 12px; color: var(--muted); }
+  .kv strong { color: var(--text); }
+  .muted { color: var(--muted); }
+  .mono { font-family: var(--mono); }
+
+  pre.console {
+    background: #0a0d13;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    max-height: 250px;
+    overflow: auto;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    line-height: 1.45;
+    margin: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: #d6e1ee;
+  }
+  pre.mini-state {
+    background: #0b0f17;
+    border: 1px solid #222c3d;
+    border-radius: 6px;
+    padding: 7px 9px;
+    max-height: 120px;
+    overflow: auto;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    line-height: 1.38;
+    margin: 8px 0 0 0;
+    white-space: pre-wrap;
+    color: #b4c2d6;
+  }
+
+  .banner {
+    border-radius: 9px;
+    padding: 10px 14px;
+    border: 1px solid var(--border);
+    font-size: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .banner.err { background: var(--err-bg); border-color: #7d282f; color: #ffd4d1; }
+  .banner.warn { background: var(--warn-bg); border-color: #6d4f16; color: #f6d58e; }
+  .banner.ok { background: var(--ok-bg); border-color: #25613a; color: #bdf2c6; }
+  .banner.info { background: var(--info-bg); border-color: #244d80; color: #c7e1ff; }
+
+  /* ---- Tab 1: Emulator ---- */
+  .session-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 9px 13px;
+    margin-bottom: 14px;
+  }
+  .emu-grid {
+    display: grid;
+    grid-template-columns: minmax(320px, auto) 1fr;
+    gap: 16px;
+    align-items: start;
+  }
+  @media (max-width: 980px) {
+    .emu-grid { grid-template-columns: 1fr; }
+  }
+
+  .stage {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    position: sticky;
+    top: 66px;
+  }
+  @media (max-width: 980px) {
+    .stage { position: static; }
+  }
+  .bezel {
+    position: relative;
+    background: #06080c;
+    padding: 12px;
+    border-radius: 16px;
+    border: 1px solid #252e3f;
+    box-shadow: 0 14px 36px rgba(0,0,0,0.5);
+  }
+  .bezel.round { border-radius: 50%; padding: 14px; }
+  .bezel.round img { border-radius: 50%; }
+  .bezel.rounded-rect img { border-radius: 18px; }
+  .bezel.rect { border-radius: 10px; }
+  .bezel.rect img { border-radius: 4px; }
+
+  #screen {
+    display: block;
+    max-width: 480px;
+    max-height: 600px;
+    min-width: 180px;
+    min-height: 120px;
+    image-rendering: pixelated;
+    cursor: crosshair;
+    user-select: none;
+    touch-action: none;
+    background: #0e1116;
+  }
+
+  .timing-hud {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    background: #0c1018;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .timing-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    color: var(--muted);
+  }
+  .timing-row strong { color: var(--text); }
+
+  .progress-wrap {
+    width: 100%;
+    height: 7px;
+    background: #1c2536;
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .progress-bar {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, var(--accent), #ff9f43);
+    transition: width 80ms linear;
+  }
+  .progress-bar.ok { background: var(--ok); }
+  .progress-bar.err { background: var(--err); }
+
+  .peripherals-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(295px, 1fr));
+    gap: 12px;
+  }
+  .led-strip { display: flex; gap: 6px; flex-wrap: wrap; padding: 4px 0; }
+  .led-dot {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    border: 1px solid #485469;
+    transition: background 80ms, box-shadow 80ms;
+  }
+  .meter-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11.5px;
+    margin: 4px 0;
+  }
+  .meter-track {
+    flex: 1;
+    height: 8px;
+    background: #0e1420;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .meter-fill {
+    height: 100%;
+    background: var(--accent);
+    width: 0%;
+    transition: width 100ms linear;
+  }
+  .meter-fill.warm { background: #ffb84d; }
+  .meter-fill.cool { background: #7dd3fc; }
+  .meter-fill.ok { background: var(--ok); }
+
+  .empty-state {
+    background: var(--panel);
+    border: 1px dashed var(--border-hi);
+    border-radius: 14px;
+    padding: 46px 24px;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+  }
+  .empty-state h2 { margin: 0; font-size: 18px; }
+  .empty-state p { margin: 0; color: var(--muted); max-width: 480px; }
+
+  .crash-panel {
+    background: linear-gradient(180deg, rgba(248, 81, 73, 0.14), rgba(210, 153, 34, 0.08));
+    border: 1px solid #8a2c33;
+    border-radius: 11px;
+    padding: 13px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .crash-panel pre {
+    background: #0a0b0f;
+    border: 1px solid #592227;
+    color: #ffd7d5;
+    max-height: 280px;
+  }
+
+  /* ---- Tab 2: Configure & Launch ---- */
+  .cfg-grid {
+    display: grid;
+    grid-template-columns: 1.15fr 1fr;
+    gap: 16px;
+    align-items: start;
+  }
+  @media (max-width: 1100px) {
+    .cfg-grid { grid-template-columns: 1fr; }
+  }
+  .upload-zones {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  @media (max-width: 640px) {
+    .upload-zones { grid-template-columns: 1fr; }
+  }
+  .dropzone {
+    background: #0e1420;
+    border: 1.5px dashed var(--border-hi);
+    border-radius: 9px;
+    padding: 12px;
+    text-align: center;
+    cursor: pointer;
+    transition: border-color 120ms, background 120ms;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    align-items: center;
+  }
+  .dropzone:hover, .dropzone.dragover {
+    border-color: var(--accent);
+    background: rgba(255, 122, 26, 0.08);
+  }
+  .dropzone strong { font-size: 12px; color: var(--text); }
+  .dropzone span { font-size: 11px; color: var(--muted); }
+  .dropzone input[type="file"] { display: none; }
+
+  .artifact-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+  .artifact-table th, .artifact-table td {
+    text-align: left;
+    padding: 7px 8px;
+    border-bottom: 1px solid #222c3f;
+    vertical-align: middle;
+  }
+  .artifact-table th {
+    font-size: 11px;
+    color: var(--muted);
+    font-weight: 600;
+    text-transform: uppercase;
+  }
+  .artifact-table tr.selected-row {
+    background: rgba(255, 122, 26, 0.09);
+  }
+
+  .form-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    gap: 10px;
+  }
+  .pill-slot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    background: #0e1420;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 6px 9px;
+    font-size: 12px;
+  }
+  .pill-slot .slot-val {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--mono);
+    font-size: 11.5px;
+  }
+
+  /* ---- Tab 3: Real Hardware ---- */
+  .hw-grid {
+    display: grid;
+    grid-template-columns: 420px 1fr;
+    gap: 16px;
+    align-items: start;
+  }
+  @media (max-width: 1040px) {
+    .hw-grid { grid-template-columns: 1fr; }
+  }
+  pre.hw-terminal {
+    background: #080b10;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    height: 410px;
+    overflow: auto;
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.42;
+    margin: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: #d6e4f2;
+  }
+
+  .toast-wrap {
+    position: fixed;
+    bottom: 16px;
+    right: 16px;
+    z-index: 200;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    pointer-events: none;
+  }
+  .toast {
+    pointer-events: auto;
+    background: #1b2436;
+    border: 1px solid var(--border-hi);
+    color: var(--text);
+    padding: 9px 13px;
+    border-radius: 8px;
+    font-size: 12px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    max-width: 380px;
+  }
+  .toast.ok { border-color: var(--ok); }
+  .toast.err { border-color: var(--err); color: #ffd4d1; }
+
+  /* ---- SD Card File Managers & Modal ---- */
+  .fm-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    background: #0e1420;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+  }
+  .breadcrumb {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+  .breadcrumb button {
+    padding: 2px 6px;
+    font-size: 11.5px;
+    font-family: var(--mono);
+    background: #182132;
+    border-color: var(--border);
+  }
+  .breadcrumb span.sep { color: var(--muted); }
+  .fm-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+  .fm-table th, .fm-table td {
+    text-align: left;
+    padding: 6px 8px;
+    border-bottom: 1px solid #222c3f;
+    vertical-align: middle;
+  }
+  .fm-table th {
+    font-size: 11px;
+    color: var(--muted);
+    font-weight: 600;
+    text-transform: uppercase;
+  }
+  .fm-table tr:hover { background: rgba(88, 166, 255, 0.05); }
+  .fm-name-btn {
+    background: transparent;
+    border: none;
+    color: var(--text);
+    padding: 2px 4px;
+    font-family: var(--mono);
+    font-size: 12px;
+    text-align: left;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .fm-name-btn:hover { background: transparent; color: var(--accent); text-decoration: underline; }
+  .fm-name-btn.is-dir { color: var(--info); font-weight: 600; }
+
+  .seg-tabs {
+    display: inline-flex;
+    gap: 4px;
+    background: #0c1018;
+    padding: 3px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+  }
+  .seg-tab {
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--muted);
+    padding: 5px 11px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .seg-tab.active {
+    background: #232f45;
+    color: var(--text);
+    border-color: var(--border-hi);
+  }
+
+  .sync-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    background: #101725;
+    border: 1px solid #293852;
+    border-radius: 9px;
+    padding: 10px 12px;
+  }
+
+  details.code-details {
+    background: #0d121b;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+  }
+  details.code-details summary {
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--info);
+    user-select: none;
+  }
+  details.code-details pre {
+    margin-top: 8px;
+    max-height: 260px;
+  }
+
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 300;
+    background: rgba(5, 8, 13, 0.78);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal-box {
+    background: var(--bg-elev);
+    border: 1px solid var(--border-hi);
+    border-radius: 12px;
+    width: min(860px, 96vw);
+    max-height: 90vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65);
+  }
+  .modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 11px 14px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+  }
+  .modal-body {
+    padding: 14px;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .modal-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 14px;
+    background: var(--panel);
+    border-top: 1px solid var(--border);
+  }
+  .modal-img-preview {
+    max-width: 100%;
+    max-height: 60vh;
+    object-fit: contain;
+    background: #080b10;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    align-self: center;
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand-group">
+    <span class="brand-title"><span class="brand-dot"></span>microemu Workbench</span>
+    <span class="badge mono info" title="Model Context Protocol endpoint">MCP /mcp</span>
+    <span class="badge mono" title="REST API base path">REST /api</span>
+    <span class="badge" id="hdr-chip">NO SESSION</span>
+    <span class="badge" id="hdr-sim-time">0.000 s</span>
+    <span class="badge" id="hdr-speed">0.00x RT</span>
+    <span class="badge" id="hdr-ws">IDLE</span>
+  </div>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab-btn active" data-tab="emulator" onclick="switchTab('emulator')">Emulator</button>
+    <button class="tab-btn" data-tab="configure" onclick="switchTab('configure')">Configure &amp; Launch</button>
+    <button class="tab-btn" data-tab="hardware" onclick="switchTab('hardware')">Real Hardware (Web Serial)</button>
+  </nav>
+</header>
+
+<!-- =====================================================================
+     TAB 1: EMULATOR (LIVE MACHINE CONSOLE)
+     ===================================================================== -->
+<section id="tab-emulator" class="tab-panel active">
+  <div class="session-bar">
+    <div class="row">
+      <label class="muted" for="session-select" style="font-weight:600;font-size:12px;">Session:</label>
+      <select id="session-select" style="min-width:240px" onchange="selectSession(this.value)"></select>
+      <button class="sm" onclick="refreshSessions()">Refresh</button>
+      <span class="kv" id="session-board-info"></span>
+    </div>
+    <div class="row">
+      <button id="btn-screenshot" onclick="takeScreenshot()" disabled>Screenshot</button>
+      <button id="btn-hard-reset" onclick="resetSession(false)" disabled>Hard Reset</button>
+      <button id="btn-soft-reset" onclick="resetSession(true)" disabled>Soft Reset</button>
+      <button id="btn-stop-session" class="danger" onclick="stopActiveSession()" disabled>Stop Session</button>
+    </div>
+  </div>
+
+  <div id="emu-empty" class="empty-state">
+    <h2>No Active Emulator Session</h2>
+    <p>Select a board, upload your ESP32 firmware (<code>.bin</code> / <code>.hex</code>) and optional <code>.elf</code> for BLE &amp; stack traces, and launch an emulated machine.</p>
+    <div class="row">
+      <button class="primary" onclick="switchTab('configure')">Configure &amp; Launch Emulator</button>
+      <button onclick="refreshSessions()">Check Running Sessions</button>
+    </div>
+  </div>
+
+  <div id="emu-workspace" class="emu-grid" style="display:none">
+    <!-- Left Column: Display Stage -->
+    <aside class="stage">
+      <div id="bezel" class="bezel rect">
+        <img id="screen" alt="Emulated Device Display" draggable="false" />
+      </div>
+      <div class="row-between" style="width:100%">
+        <div class="kv" id="display-meta">No display</div>
+        <div class="kv mono" id="pointer-coords" style="font-size:11px">X: —, Y: —</div>
+      </div>
+
+      <div class="timing-hud" id="timing-hud" style="display:none">
+        <div class="timing-row">
+          <span>FPS: <strong id="hud-fps">0.0</strong></span>
+          <span>Refresh: <strong id="hud-latency">0.0 ms</strong></span>
+          <span>Status: <strong id="hud-status">IDLE</strong></span>
+        </div>
+        <div class="progress-wrap" id="epd-progress-wrap" style="display:none">
+          <div class="progress-bar" id="epd-progress-bar"></div>
+        </div>
+      </div>
+
+      <div id="button-bar" class="row" style="width:100%; justify-content:center;"></div>
+    </aside>
+
+    <!-- Right Column: Crash Alert + Peripherals + Consoles -->
+    <div class="col">
+      <!-- Crash Alert Panel -->
+      <div id="emu-crash-panel" class="crash-panel" style="display:none">
+        <div class="row-between">
+          <div class="row">
+            <span class="badge err">FIRMWARE CRASH DETECTED</span>
+            <strong id="emu-crash-reason"></strong>
+            <span class="badge mono" id="emu-crash-pc" style="display:none"></span>
+            <span class="badge ok" id="emu-crash-sym-badge" style="display:none">SYMBOLIZED</span>
+          </div>
+          <div class="row">
+            <select id="emu-crash-elf-select" class="sm" title="Select uploaded .elf for symbolization">
+              <option value="">-- Select uploaded .elf --</option>
+            </select>
+            <button class="sm primary" id="btn-resymbolize" onclick="resymbolizeSessionCrash()">Re-symbolize with ELF</button>
+          </div>
+        </div>
+        <div id="emu-crash-hint" class="kv" style="display:none; color:#f6d58e"></div>
+        <pre id="emu-crash-formatted" class="console"></pre>
+      </div>
+
+      <!-- Interactive Peripherals Grid -->
+      <div id="peripheral-cards" class="peripherals-grid"></div>
+
+      <!-- UART Console -->
+      <div class="card">
+        <div class="card-title">
+          <span>UART Console <span class="sub" id="uart-count">(0 lines)</span></span>
+          <div class="row">
+            <input type="text" id="uart-filter" class="sm" placeholder="Filter UART..." oninput="renderUartLog()" style="width:160px" />
+            <label class="check" style="font-size:11px"><input type="checkbox" id="uart-stderr-toggle" onchange="renderUartLog()" /> Include stderr</label>
+            <label class="check" style="font-size:11px"><input type="checkbox" id="uart-autoscroll" checked /> Auto-scroll</label>
+            <button class="sm" onclick="copyTextEl('uart-log')">Copy</button>
+          </div>
+        </div>
+        <pre id="uart-log" class="console"></pre>
+      </div>
+
+      <!-- Hardware Event Log -->
+      <div class="card">
+        <div class="card-title">
+          <span>Hardware Event Log <span class="sub" id="event-count">(0 events)</span></span>
+          <div class="row">
+            <input type="text" id="event-filter" class="sm" placeholder="Filter events..." oninput="renderEventLog()" style="width:160px" />
+            <label class="check" style="font-size:11px"><input type="checkbox" id="event-autoscroll" checked /> Auto-scroll</label>
+          </div>
+        </div>
+        <pre id="event-log" class="console" style="max-height:190px"></pre>
+      </div>
+      <!-- Emulator SD Card File Manager + Local Folder Sync -->
+      <div class="card col" id="emu-sd-card">
+        <div class="card-title">
+          <div class="row">
+            <span>Emulator SD Card File Manager</span>
+            <span class="badge warn" id="emu-sd-status-badge">NO SD ATTACHED</span>
+          </div>
+          <div class="row">
+            <select id="emu-sd-attach-select" class="sm" title="Existing uploaded SD images">
+              <option value="">-- Uploaded SD image --</option>
+            </select>
+            <button class="sm" onclick="emuSdAttachSelected()">Attach Image</button>
+            <button class="sm ok" onclick="emuSdCreateAndAttach()">Create &amp; Attach Virtual SD</button>
+          </div>
+        </div>
+
+        <!-- Local Folder Sync Bar (File System Access API) -->
+        <div class="sync-bar">
+          <div class="row-between">
+            <div class="row">
+              <strong style="font-size:12px;">Local Folder Sync</strong>
+              <span class="badge mono" id="emu-sync-folder-badge">No folder linked</span>
+            </div>
+            <label class="check" style="font-size:11.5px;">
+              <input type="checkbox" id="emu-autosync-cb" onchange="toggleEmuAutoSync(this.checked)" />
+              Auto-Sync Local → Emulator (2s)
+            </label>
+          </div>
+          <div id="emu-fsa-unsupported" class="kv" style="display:none; color:var(--warn);">
+            Browser File System Access API (<code>showDirectoryPicker</code>) is unavailable in this browser. Use Chrome/Edge for direct local folder sync, or use the built-in SD browser below.
+          </div>
+          <div class="row">
+            <button class="sm" id="btn-emu-link-folder" onclick="emuLinkLocalFolder()">Link Local Folder</button>
+            <button class="sm primary" id="btn-emu-push-folder" onclick="emuPushFolderToSd()" disabled>Push Folder → Emulator SD</button>
+            <button class="sm" id="btn-emu-pull-folder" onclick="emuPullSdToFolder()" disabled>Pull Emulator SD → Local Folder</button>
+            <span class="kv" id="emu-sync-status"></span>
+          </div>
+          <div id="emu-sync-progress-wrap" class="progress-wrap" style="display:none">
+            <div class="progress-bar" id="emu-sync-progress-bar"></div>
+          </div>
+        </div>
+
+        <!-- Built-in Emulator SD File Browser -->
+        <div class="fm-toolbar">
+          <div class="row">
+            <button class="sm" onclick="emuSdGoUp()" title="Parent directory">.. Up</button>
+            <div class="breadcrumb" id="emu-sd-breadcrumb"></div>
+          </div>
+          <div class="row">
+            <label class="check" style="font-size:11px;">
+              <input type="checkbox" id="emu-sd-remount-cb" checked />
+              Auto remount on edit
+            </label>
+            <button class="sm" onclick="emuSdRefresh()">Refresh</button>
+            <button class="sm" onclick="emuSdNewFolder()">New Folder</button>
+            <label class="sm" style="display:inline-flex;align-items:center;">
+              <input type="file" id="emu-sd-upload-input" multiple style="display:none" onchange="emuSdUploadFiles(this)" />
+              <button type="button" class="sm primary" onclick="document.getElementById('emu-sd-upload-input').click()">Upload File(s)</button>
+            </label>
+          </div>
+        </div>
+
+        <div style="overflow-x:auto; max-height:260px; overflow-y:auto;">
+          <table class="fm-table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th style="width:90px">Size</th>
+                <th style="width:190px; text-align:right">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="emu-sd-tbody">
+              <tr><td colspan="3" class="muted">Attach or create a virtual SD card to browse files.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- =====================================================================
+     TAB 2: CONFIGURE & LAUNCH
+     ===================================================================== -->
+<section id="tab-configure" class="tab-panel">
+  <div class="cfg-grid">
+    <!-- Step 1: Select & Configure Board -->
+    <div class="card col">
+      <div class="card-title">
+        <span>1. Select &amp; Configure Board</span>
+        <span class="sub" id="cfg-boards-dir"></span>
+      </div>
+
+      <div class="row">
+        <select id="cfg-board-select" style="flex:1; min-width:220px" onchange="loadBoardDetail(this.value)">
+          <option value="">Loading boards...</option>
+        </select>
+        <button class="sm" onclick="loadBoards()">Reload Boards</button>
+      </div>
+
+      <div id="cfg-board-meta" class="row" style="gap:6px"></div>
+
+      <div class="row-between" style="background:#0e1420; padding:8px 10px; border-radius:8px; border:1px solid var(--border)">
+        <div class="row">
+          <label class="check">
+            <input type="radio" name="board-source" value="builtin" id="board-src-builtin" checked onchange="onBoardSourceModeChange()" />
+            Use selected built-in board
+          </label>
+          <label class="check">
+            <input type="radio" name="board-source" value="custom" id="board-src-custom" onchange="onBoardSourceModeChange()" />
+            Use edited custom TOML
+          </label>
+        </div>
+        <button class="sm" onclick="validateBoardToml()">Validate TOML</button>
+      </div>
+
+      <textarea id="cfg-board-toml" class="code" rows="18" spellcheck="false" placeholder="# Board TOML will load here..."></textarea>
+
+      <div id="cfg-validate-result" style="display:none"></div>
+
+      <div class="row">
+        <input type="text" id="cfg-save-name" placeholder="custom-board.toml" style="flex:1; min-width:170px" />
+        <button onclick="saveBoardToml()">Save Board TOML</button>
+      </div>
+    </div>
+
+    <!-- Right Column: Step 2 Uploads + Step 3 Launch -->
+    <div class="col">
+      <!-- Step 2: Upload Firmware & Artifacts -->
+      <div class="card col">
+        <div class="card-title">
+          <span>2. Upload Firmware &amp; Artifacts</span>
+          <button class="sm" onclick="loadUploads()">Refresh List</button>
+        </div>
+
+        <div class="upload-zones">
+          <label class="dropzone" data-kind="firmware">
+            <strong>Firmware (.bin / .hex)</strong>
+            <span>Merged flash or app binary</span>
+            <input type="file" accept=".bin,.hex" onchange="handleFileInput(this, 'firmware')" />
+          </label>
+          <label class="dropzone" data-kind="elf">
+            <strong>App ELF (.elf, optional)</strong>
+            <span>Enables BLE &amp; symbolized stack traces</span>
+            <input type="file" accept=".elf" onchange="handleFileInput(this, 'elf')" />
+          </label>
+          <label class="dropzone" data-kind="sd">
+            <strong>SD Card Image (optional)</strong>
+            <span>FAT32 / raw .img or .bin</span>
+            <input type="file" accept=".img,.bin,.raw" onchange="handleFileInput(this, 'sd')" />
+          </label>
+          <label class="dropzone" data-kind="efuse">
+            <strong>eFuse Binary (optional)</strong>
+            <span>Custom MAC / chip eFuse image</span>
+            <input type="file" accept=".bin" onchange="handleFileInput(this, 'efuse')" />
+          </label>
+        </div>
+
+
+        <!-- Virtual SD Card (Local Folder Sync / FAT32 Creator / Pre-Launch Browser) -->
+        <div class="sync-bar" style="margin-top:4px;">
+          <div class="row-between">
+            <strong style="font-size:12px;">Virtual SD Card (FAT32 Image)</strong>
+            <span class="badge mono" id="cfg-sd-folder-badge">Optional</span>
+          </div>
+          <div id="cfg-fsa-unsupported" class="kv" style="display:none; color:var(--warn);">
+            <code>showDirectoryPicker</code> requires Chrome/Edge. You can still create an empty 64MB FAT32 SD or upload a <code>.img</code> above.
+          </div>
+          <div class="row">
+            <button class="sm primary" id="btn-cfg-local-folder" onclick="cfgUseLocalFolderAsSd()">Use Local Folder as Virtual SD Card</button>
+            <button class="sm ok" onclick="cfgCreateEmptySd()">Create Empty 64MB FAT32 SD</button>
+            <button class="sm" id="btn-cfg-browse-sd" onclick="toggleCfgSdBrowser()" disabled>Browse Selected SD</button>
+          </div>
+          <div class="kv" id="cfg-sd-status">Pick a local folder to pack into a 64MB FAT32 SD image and auto-link it for live Push/Pull/Auto-Sync after launch.</div>
+          <div id="cfg-sd-progress-wrap" class="progress-wrap" style="display:none">
+            <div class="progress-bar" id="cfg-sd-progress-bar"></div>
+          </div>
+
+          <!-- Collapsible Pre-Launch SD Image File Browser -->
+          <div id="cfg-sd-browser" class="col" style="display:none; gap:8px; margin-top:4px;">
+            <div class="fm-toolbar">
+              <div class="row">
+                <button class="sm" onclick="cfgSdGoUp()">.. Up</button>
+                <div class="breadcrumb" id="cfg-sd-breadcrumb"></div>
+              </div>
+              <div class="row">
+                <button class="sm" onclick="cfgSdRefresh()">Refresh</button>
+                <button class="sm" onclick="cfgSdNewFolder()">New Folder</button>
+                <input type="file" id="cfg-sd-upload-input" multiple style="display:none" onchange="cfgSdUploadFiles(this)" />
+                <button class="sm primary" onclick="document.getElementById('cfg-sd-upload-input').click()">Upload File(s)</button>
+              </div>
+            </div>
+            <div style="overflow-x:auto; max-height:190px; overflow-y:auto;">
+              <table class="fm-table">
+                <thead>
+                  <tr><th>Name</th><th style="width:85px">Size</th><th style="width:170px;text-align:right">Actions</th></tr>
+                </thead>
+                <tbody id="cfg-sd-tbody">
+                  <tr><td colspan="3" class="muted">No SD image selected.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div id="upload-status-msg" class="kv" style="display:none"></div>
+
+        <div style="overflow-x:auto; max-height:240px; overflow-y:auto;">
+          <table class="artifact-table">
+            <thead>
+              <tr>
+                <th>Filename</th>
+                <th>Kind</th>
+                <th>Size</th>
+                <th style="text-align:right">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="uploads-tbody">
+              <tr><td colspan="4" class="muted">No uploaded artifacts yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Step 3: Launch Options & Start -->
+      <div class="card col">
+        <div class="card-title">
+          <span>3. Launch Options &amp; Start</span>
+          <span class="sub">Starts a new microemu session</span>
+        </div>
+
+        <div class="form-grid" style="grid-template-columns: 1fr 1fr;">
+          <div class="pill-slot">
+            <span class="muted">Firmware:</span>
+            <span class="slot-val" id="sel-firmware-label">None selected</span>
+            <button class="sm" onclick="clearSelectedArtifact('firmware')" title="Clear">×</button>
+          </div>
+          <div class="pill-slot">
+            <span class="muted">App ELF:</span>
+            <span class="slot-val" id="sel-elf-label">None</span>
+            <button class="sm" onclick="clearSelectedArtifact('elf')" title="Clear">×</button>
+          </div>
+          <div class="pill-slot">
+            <span class="muted">SD Image:</span>
+            <span class="slot-val" id="sel-sd-label">None</span>
+            <button class="sm" onclick="clearSelectedArtifact('sd')" title="Clear">×</button>
+          </div>
+          <div class="pill-slot">
+            <span class="muted">eFuse:</span>
+            <span class="slot-val" id="sel-efuse-label">None</span>
+            <button class="sm" onclick="clearSelectedArtifact('efuse')" title="Clear">×</button>
+          </div>
+        </div>
+
+        <div class="form-grid">
+          <label class="field">
+            Session ID (optional)
+            <input type="text" id="opt-session-id" placeholder="auto-generated" />
+          </label>
+          <label class="field">
+            GDB Port (optional)
+            <input type="number" id="opt-gdb-port" placeholder="e.g. 1234" min="1" max="65535" />
+          </label>
+          <label class="field">
+            Networking
+            <select id="opt-net">
+              <option value="">Disabled</option>
+              <option value="user">user (SLIRP NAT)</option>
+            </select>
+          </label>
+          <label class="field">
+            Wi-Fi SSID (optional)
+            <input type="text" id="opt-wifi-ssid" placeholder="microemu-wifi" />
+          </label>
+          <label class="field">
+            Wi-Fi Password (optional)
+            <input type="password" id="opt-wifi-pass" placeholder="optional" />
+          </label>
+          <label class="field">
+            Extra Args (optional)
+            <input type="text" id="opt-extra-args" placeholder="--arg value" />
+          </label>
+        </div>
+
+        <div class="row-between">
+          <label class="check">
+            <input type="checkbox" id="opt-gdb-halt" />
+            Halt CPU at startup for GDB (<code>gdb_halt</code>)
+          </label>
+          <button id="btn-launch-emu" class="primary" style="padding:9px 20px; font-size:13px;" onclick="launchEmulator()">
+            Launch Emulator
+          </button>
+        </div>
+
+        <div id="launch-error" class="banner err" style="display:none"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- =====================================================================
+     TAB 3: REAL HARDWARE (WEB SERIAL FLASH & SERIAL MONITOR)
+     ===================================================================== -->
+<section id="tab-hardware" class="tab-panel">
+  <div id="webserial-unsupported" class="banner warn" style="display:none; margin-bottom:14px;">
+    <strong>Web Serial API is not available in this browser.</strong>
+    <span>Real hardware flashing &amp; serial monitoring requires a Chromium-based browser (Chrome, Edge, Brave, Arc) served over <code>http://localhost</code> or <code>https://</code>.</span>
+  </div>
+
+  <div class="hw-grid">
+    <!-- Left Column: Firmware + Flash Settings + Controls -->
+    <div class="col">
+      <div class="card col">
+        <div class="card-title">
+          <span>Firmware Image</span>
+          <span class="badge" id="hw-fw-format">No file</span>
+        </div>
+
+        <div class="row">
+          <label class="check">
+            <input type="radio" name="hw-fw-src" value="server" id="hw-src-server" checked onchange="updateHwFwSourceUi()" />
+            Server Upload
+          </label>
+          <label class="check">
+            <input type="radio" name="hw-fw-src" value="local" id="hw-src-local" onchange="updateHwFwSourceUi()" />
+            Local Browser File
+          </label>
+        </div>
+
+        <div id="hw-server-fw-wrap" class="row">
+          <select id="hw-server-fw-select" style="flex:1" onchange="updateHwFwInfo()">
+            <option value="">-- Select uploaded firmware --</option>
+          </select>
+          <button class="sm" onclick="loadUploads()">Refresh</button>
+        </div>
+
+        <div id="hw-local-fw-wrap" style="display:none">
+          <input type="file" id="hw-local-fw-file" accept=".bin,.hex" onchange="onHwLocalFileChange(this)" style="width:100%" />
+        </div>
+
+        <div class="kv" id="hw-fw-summary">Select a <code>.bin</code> or Intel <code>.hex</code> firmware file.</div>
+      </div>
+
+      <div class="card col">
+        <div class="card-title"><span>Flash Settings</span></div>
+
+        <div class="form-grid" style="grid-template-columns: 1fr 1fr;">
+          <label class="field">
+            Flash Offset (hex)
+            <input type="text" id="hw-offset" value="0x0" class="mono" />
+          </label>
+          <label class="field">
+            Flash Size
+            <select id="hw-flash-size">
+              <option value="16MB" selected>16MB</option>
+              <option value="8MB">8MB</option>
+              <option value="4MB">4MB</option>
+              <option value="32MB">32MB</option>
+            </select>
+          </label>
+          <label class="field">
+            Reset Mode
+            <select id="hw-reset-mode">
+              <option value="auto" selected>Auto (USB-JTAG / Classic)</option>
+              <option value="usb-jtag">USB-Serial/JTAG</option>
+              <option value="classic">Classic UART (CP2102/CH340)</option>
+              <option value="manual">Manual (Hold BOOT)</option>
+            </select>
+          </label>
+          <label class="field">
+            Flash Baud
+            <select id="hw-flash-baud">
+              <option value="460800" selected>460800</option>
+              <option value="921600">921600</option>
+              <option value="115200">115200</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="row-between">
+          <div class="row">
+            <button class="sm" onclick="setHwOffset('0x0')">0x0 (Merged)</button>
+            <button class="sm" onclick="setHwOffset('0x10000')">0x10000 (App)</button>
+          </div>
+          <label class="check">
+            <input type="checkbox" id="hw-compress" checked />
+            Compressed (<code>deflate</code>)
+          </label>
+        </div>
+      </div>
+
+      <div class="card col">
+        <div class="card-title">
+          <span>Device &amp; Flash Controls</span>
+          <span class="badge" id="hw-port-badge">DISCONNECTED</span>
+        </div>
+
+        <div class="row">
+          <button id="btn-hw-connect" onclick="hwConnectPort()">Connect Port</button>
+          <button id="btn-hw-disconnect" class="danger" onclick="hwDisconnectPort()" disabled>Disconnect</button>
+          <button id="btn-hw-reset" onclick="hwHardReset()" disabled>Hard Reset</button>
+        </div>
+
+        <div class="row">
+          <button id="btn-hw-flash" class="primary" style="flex:1" onclick="hwFlashAndRun()">Flash &amp; Run</button>
+          <button id="btn-hw-monitor" class="ok" onclick="hwToggleMonitor()">Connect Monitor Only</button>
+        </div>
+
+        <div class="row-between">
+          <label class="row" style="font-size:12px; color:var(--muted)">
+            Monitor Baud:
+            <select id="hw-monitor-baud" class="sm">
+              <option value="115200" selected>115200</option>
+              <option value="460800">460800</option>
+              <option value="921600">921600</option>
+            </select>
+          </label>
+          <span class="kv mono" id="hw-chip-label"></span>
+        </div>
+
+        <div id="hw-progress-box" class="col" style="gap:5px; display:none">
+          <div class="row-between" style="font-size:11.5px">
+            <span id="hw-progress-msg">Ready</span>
+            <strong class="mono" id="hw-progress-pct">0%</strong>
+          </div>
+          <div class="progress-wrap">
+            <div class="progress-bar" id="hw-progress-bar"></div>
+          </div>
+        </div>
+
+        <pre id="hw-flash-log" class="console" style="max-height:135px; font-size:11px;"></pre>
+      </div>
+    </div>
+
+    <!-- Right Column: Live Hardware Serial Monitor + Crash Symbolizer -->
+    <div class="col">
+      <div class="card col">
+        <div class="card-title">
+          <span>Live Hardware Serial Output <span class="sub" id="hw-serial-count">(0 lines)</span></span>
+          <div class="row">
+            <label class="check" style="font-size:11px"><input type="checkbox" id="hw-ts-toggle" /> Timestamps</label>
+            <label class="check" style="font-size:11px"><input type="checkbox" id="hw-autoscroll" checked /> Auto-scroll</label>
+            <button class="sm" onclick="hwClearSerial()">Clear</button>
+            <button class="sm" onclick="hwDownloadLog()">Download .log</button>
+          </div>
+        </div>
+
+        <pre id="hw-serial-out" class="hw-terminal"></pre>
+
+        <div class="row">
+          <input type="text" id="hw-tx-input" placeholder="Send command to ESP32 over serial..." style="flex:1; font-family:var(--mono)" onkeydown="if(event.key==='Enter'){event.preventDefault();hwSendTx();}" />
+          <select id="hw-tx-eol" class="sm" title="Line ending">
+            <option value="\n" selected>\n (LF)</option>
+            <option value="\r\n">\r\n (CRLF)</option>
+            <option value="">None</option>
+          </select>
+          <button onclick="hwSendTx()">Send</button>
+        </div>
+      </div>
+
+      <!-- Real Hardware Crash Stack Trace Symbolizer -->
+      <div class="card col">
+        <div class="card-title">
+          <span>Hardware Crash Stack Trace Symbolizer</span>
+          <span class="sub">POST /api/crash/analyze</span>
+        </div>
+
+        <div class="row">
+          <select id="hw-crash-elf-select" style="flex:1; min-width:200px">
+            <option value="">-- Optional: select uploaded .elf to symbolize --</option>
+          </select>
+          <button class="primary" id="btn-hw-analyze" onclick="hwAnalyzeCrash()">Analyze &amp; Symbolize Crash</button>
+        </div>
+
+        <div id="hw-crash-result" style="display:none"></div>
+      </div>
+    </div>
+  </div>
+  <!-- Real Hardware SD Card File Manager -->
+  <div class="card col" style="margin-top:16px;">
+    <div class="card-title">
+      <div class="row">
+        <span>Real Hardware SD Card File Manager</span>
+        <div class="seg-tabs">
+          <button class="seg-tab active" id="hw-sd-tab-usb" onclick="setHwSdMode('usb')">Mode A: USB Drive / Mounted SD</button>
+          <button class="seg-tab" id="hw-sd-tab-serial" onclick="setHwSdMode('serial')">Mode B: Serial SD Bridge</button>
+        </div>
+      </div>
+      <span class="badge mono" id="hw-sd-status-badge">IDLE</span>
+    </div>
+
+    <div class="banner info" style="padding:8px 12px;">
+      <span><strong>Note:</strong> ESP32's ROM bootloader only accesses internal SPI flash — it cannot read or write an external SD card directly. Manage files on real hardware either via <strong>Mode A</strong> (when the SD card is mounted as a USB Mass Storage drive via TinyUSB MSC firmware or an SD card reader) or via <strong>Mode B</strong> (firmware-side commands over the active Web Serial connection).</span>
+    </div>
+
+    <!-- Mode A: USB Drive / Mounted SD (File System Access API) -->
+    <div id="hw-sd-mode-usb" class="col" style="gap:10px;">
+      <div id="hw-usb-fsa-unsupported" class="banner warn" style="display:none">
+        <strong>File System Access API (<code>window.showDirectoryPicker</code>) is not supported in this browser.</strong>
+        <span>Use Chrome or Edge to open a mounted USB Mass Storage / SD card reader folder directly, or switch to Mode B (Serial SD Bridge).</span>
+      </div>
+
+      <div class="fm-toolbar">
+        <div class="row">
+          <button class="primary sm" id="btn-hw-usb-open" onclick="hwUsbOpenDirectory()">Open SD Directory</button>
+          <button class="sm" id="btn-hw-usb-up" onclick="hwUsbGoUp()" disabled>.. Up</button>
+          <div class="breadcrumb" id="hw-usb-breadcrumb"><span class="muted">No directory opened</span></div>
+        </div>
+        <div class="row">
+          <button class="sm" id="btn-hw-usb-refresh" onclick="hwUsbRefresh()" disabled>Refresh</button>
+          <button class="sm" id="btn-hw-usb-mkdir" onclick="hwUsbNewFolder()" disabled>New Folder</button>
+          <input type="file" id="hw-usb-upload-input" multiple style="display:none" onchange="hwUsbUploadFiles(this)" />
+          <button class="sm primary" id="btn-hw-usb-upload" onclick="document.getElementById('hw-usb-upload-input').click()" disabled>Upload File(s)</button>
+        </div>
+      </div>
+
+      <div style="overflow-x:auto; max-height:300px; overflow-y:auto;">
+        <table class="fm-table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th style="width:90px">Type</th>
+              <th style="width:95px">Size</th>
+              <th style="width:200px; text-align:right">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="hw-usb-tbody">
+            <tr><td colspan="4" class="muted">Click <strong>Open SD Directory</strong> to browse a mounted ESP32 TinyUSB MSC drive or SD card reader.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Mode B: Serial SD Bridge (over active Web Serial port) -->
+    <div id="hw-sd-mode-serial" class="col" style="display:none; gap:10px;">
+      <div class="fm-toolbar">
+        <div class="row">
+          <label class="row" style="font-size:12px; color:var(--muted)">
+            Protocol:
+            <select id="hw-serial-sd-proto" class="sm" onchange="onHwSerialSdProtoChange()">
+              <option value="microemu-sd" selected>microemu-sd JSON-line (@SD)</option>
+              <option value="micropython">MicroPython Raw REPL</option>
+            </select>
+          </label>
+          <label class="row" style="font-size:12px; color:var(--muted)">
+            Root:
+            <input type="text" id="hw-serial-sd-root" class="sm mono" value="/sd" style="width:95px" />
+          </label>
+          <button class="sm" onclick="setHwSerialSdRoot('/sd')">/sd</button>
+          <button class="sm" onclick="setHwSerialSdRoot('/sdcard')">/sdcard</button>
+          <button class="sm" onclick="setHwSerialSdRoot('/')">/</button>
+        </div>
+        <div class="row">
+          <button class="sm primary" onclick="hwSerialSdRefresh(true)">Refresh</button>
+          <button class="sm" onclick="hwSerialSdGoUp()">.. Up</button>
+          <button class="sm" onclick="hwSerialSdNewFolder()">New Folder</button>
+          <input type="file" id="hw-serial-sd-upload-input" multiple style="display:none" onchange="hwSerialSdUploadFiles(this)" />
+          <button class="sm primary" onclick="document.getElementById('hw-serial-sd-upload-input').click()">Upload File(s)</button>
+        </div>
+      </div>
+
+      <div class="row-between">
+        <div class="breadcrumb" id="hw-serial-sd-breadcrumb"><span class="muted">Path: /sd</span></div>
+        <span class="kv" id="hw-serial-sd-msg">Connect a Web Serial port above, then click Refresh.</span>
+      </div>
+
+      <div id="hw-serial-sd-progress-wrap" class="progress-wrap" style="display:none">
+        <div class="progress-bar" id="hw-serial-sd-progress-bar"></div>
+      </div>
+
+      <div style="overflow-x:auto; max-height:280px; overflow-y:auto;">
+        <table class="fm-table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th style="width:90px">Type</th>
+              <th style="width:95px">Size</th>
+              <th style="width:200px; text-align:right">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="hw-serial-sd-tbody">
+            <tr><td colspan="4" class="muted">Click <strong>Refresh</strong> to list files over the active Web Serial connection (automatically pauses &amp; resumes Serial Monitor).</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <details class="code-details" id="hw-serial-sd-snippet-details">
+        <summary>ESP-IDF C snippet for <code>microemu-sd</code> JSON-line protocol (drop into any ESP-IDF app)</summary>
+        <div class="row-between" style="margin-top:8px;">
+          <span class="kv">Supports <code>sd ls</code>, <code>sd stat</code>, <code>sd mkdir</code>, <code>sd rm</code>, <code>sd get</code>, and chunked <code>sd put</code> replying <code>@SD {...}</code>.</span>
+          <button class="sm" onclick="copyTextEl('esp-idf-sd-snippet')">Copy C Snippet</button>
+        </div>
+        <pre id="esp-idf-sd-snippet" class="console">/* microemu-sd minimal ESP-IDF UART/USB-Serial handler (include mbedtls/base64.h, dirent.h, sys/stat.h) */
+#include &lt;stdio.h&gt;
+#include &lt;string.h&gt;
+#include &lt;dirent.h&gt;
+#include &lt;sys/stat.h&gt;
+#include &lt;unistd.h&gt;
+#include "mbedtls/base64.h"
+
+void microemu_sd_handle_line(const char *line) {
+    char op[16], path[256];
+    if (strncmp(line, "sd ", 3) != 0) return;
+    if (sscanf(line + 3, "%15s %255s", op, path) &lt; 2) return;
+
+    if (strcmp(op, "ls") == 0) {
+        DIR *d = opendir(path);
+        if (!d) { printf("@SD {"ok":false,"error":"opendir failed"}
+"); return; }
+        printf("@SD {"ok":true,"entries":[");
+        struct dirent *e; int first = 1;
+        while ((e = readdir(d)) != NULL) {
+            if (!strcmp(e-&gt;d_name, ".") || !strcmp(e-&gt;d_name, "..")) continue;
+            char full[384]; snprintf(full, sizeof(full), "%s/%s", path, e-&gt;d_name);
+            struct stat st; stat(full, &amp;st);
+            int is_dir = S_ISDIR(st.st_mode);
+            printf("%s{"name":"%s","is_dir":%s,"size":%ld}",
+                   first ? "" : ",", e-&gt;d_name, is_dir ? "true" : "false", is_dir ? 0L : (long)st.st_size);
+            first = 0;
+        }
+        closedir(d);
+        printf("]}
+");
+    } else if (strcmp(op, "stat") == 0) {
+        struct stat st;
+        if (stat(path, &amp;st) != 0) printf("@SD {"ok":true,"exists":false}
+");
+        else printf("@SD {"ok":true,"exists":true,"is_dir":%s,"size":%ld}
+",
+                    S_ISDIR(st.st_mode) ? "true" : "false", (long)st.st_size);
+    } else if (strcmp(op, "mkdir") == 0) {
+        printf("@SD {"ok":%s}
+", mkdir(path, 0775) == 0 ? "true" : "false");
+    } else if (strcmp(op, "rm") == 0) {
+        struct stat st; int ok = (stat(path, &amp;st) == 0 &amp;&amp; S_ISDIR(st.st_mode)) ? (rmdir(path) == 0) : (unlink(path) == 0);
+        printf("@SD {"ok":%s}
+", ok ? "true" : "false");
+    } else if (strcmp(op, "get") == 0) {
+        FILE *f = fopen(path, "rb");
+        if (!f) { printf("@SD {"ok":false,"error":"open failed"}
+"); return; }
+        fseek(f, 0, SEEK_END); long total = ftell(f); fseek(f, 0, SEEK_SET);
+        unsigned char raw[384], b64[540]; size_t n, olen;
+        while ((n = fread(raw, 1, sizeof(raw), f)) &gt; 0) {
+            mbedtls_base64_encode(b64, sizeof(b64), &amp;olen, raw, n); b64[olen] = 0;
+            printf("@SD {"ok":true,"chunk":"%s","total":%ld,"eof":false}
+", (char *)b64, total);
+        }
+        fclose(f);
+        printf("@SD {"ok":true,"chunk":"","total":%ld,"eof":true}
+", total);
+    } else if (strcmp(op, "put") == 0) {
+        const char *p = strstr(line + 3, path); if (!p) return;
+        p += strlen(path); while (*p == ' ') p++;
+        int append = (*p == '+'); if (append) p++;
+        FILE *f = fopen(path, append ? "ab" : "wb");
+        if (!f) { printf("@SD {"ok":false,"error":"open failed"}
+"); return; }
+        if (*p &amp;&amp; *p != '-') {
+            unsigned char dec[768]; size_t olen = 0;
+            if (mbedtls_base64_decode(dec, sizeof(dec), &amp;olen, (const unsigned char *)p, strlen(p)) == 0)
+                fwrite(dec, 1, olen, f);
+        }
+        fclose(f);
+        printf("@SD {"ok":true}
+");
+    }
+    fflush(stdout);
+}</pre>
+      </details>
+    </div>
+  </div>
+</section>
+
+<!-- Shared File Preview / Editor Modal -->
+<div id="file-modal" class="modal-backdrop" onclick="if(event.target===this)closeFileModal()">
+  <div class="modal-box">
+    <div class="modal-header">
+      <div class="row">
+        <strong class="mono" id="file-modal-title">File Preview</strong>
+        <span class="badge mono" id="file-modal-meta"></span>
+      </div>
+      <button class="sm" onclick="closeFileModal()">Close</button>
+    </div>
+    <div class="modal-body" id="file-modal-body"></div>
+    <div class="modal-footer">
+      <span class="kv" id="file-modal-hint"></span>
+      <div class="row">
+        <button class="sm" id="btn-file-modal-download" onclick="modalDownloadCurrent()">Download</button>
+        <button class="sm primary" id="btn-file-modal-save" style="display:none" onclick="modalSaveCurrent()">Save Changes</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="toast-wrap" class="toast-wrap"></div>
+
+<script src="/static/esp_flasher.js"></script>
+<script>
+'use strict';
+
+// =========================================================================
+// Global State
+// =========================================================================
+const appState = {
+  activeTab: 'emulator',
+  sessions: [],
+  activeSessionId: null,
+  ws: null,
+  wsSessionId: null,
+  wsReconnectTimer: null,
+  currentBlobUrl: null,
+  snapshot: null,
+  pointerDown: false,
+  peripheralRegistryKey: null,
+  peripheralUpdaters: new Map(),
+  buttonRefs: new Map(),
+
+  boards: [],
+  loadedBoardId: null,
+  loadedBoardToml: '',
+
+  uploads: [],
+  selectedArtifacts: {
+    firmware: null,
+    elf: null,
+    sd: null,
+    efuse: null,
+  },
+
+  hwLocalFile: null,
+  hwLocalBytes: null,
+  hwSerialLines: [],
+  hwSerialEntries: [], // { ts, text }
+  hwClient: null,
+
+  // Tab 1 & 2 Emulator Virtual SD + Local Folder Sync
+  emuSdAttached: false,
+  emuSdImageName: null,
+  emuSdPath: '/',
+  emuLocalDirHandle: null,
+  emuLocalDirName: null,
+  emuAutoSyncTimer: null,
+  emuAutoSyncBusy: false,
+  emuAutoSyncMap: new Map(), // relPath -> { size, lastModified }
+
+  // Tab 2 Pre-launch SD Browser
+  cfgSdBrowserOpen: false,
+  cfgSdPath: '/',
+
+  // Tab 3 Real Hardware SD Manager
+  hwSdMode: 'usb', // 'usb' | 'serial'
+  hwUsbDirStack: [], // [{ name, handle }]
+  hwSerialSdPath: '/sd',
+
+  // Shared File Preview/Edit Modal
+  modalCtx: null,
+};
+
+// =========================================================================
+// Utilities & API Helpers
+// =========================================================================
+function escHtml(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function fmtBytes(n) {
+  if (n == null || isNaN(n)) return '0 B';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function toast(msg, kind = '') {
+  const wrap = document.getElementById('toast-wrap');
+  const el = document.createElement('div');
+  el.className = 'toast ' + kind;
+  el.textContent = msg;
+  wrap.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = '0';
+    el.style.transition = 'opacity 250ms';
+    setTimeout(() => el.remove(), 260);
+  }, 3400);
+}
+
+async function apiJson(url, opts = {}) {
+  const res = await fetch(url, {
+    headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+    ...opts,
+  });
+  const text = await res.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch (_) {
+    data = { error: text };
+  }
+  if (!res.ok) {
+    const errMsg = (data && (data.error || data.message)) || `${res.status} ${res.statusText}`;
+    throw new Error(errMsg);
+  }
+  return data;
+}
+
+function copyTextEl(id) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  navigator.clipboard.writeText(el.textContent || '')
+    .then(() => toast('Copied to clipboard', 'ok'))
+    .catch(() => toast('Clipboard copy failed', 'err'));
+}
+
+function switchTab(tab) {
+  appState.activeTab = tab;
+  document.querySelectorAll('.tab-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.tab === tab);
+  });
+  document.querySelectorAll('.tab-panel').forEach((p) => {
+    p.classList.toggle('active', p.id === `tab-${tab}`);
+  });
+}
+
+// =========================================================================
+// TAB 1: Emulator Sessions & WebSocket
+// =========================================================================
+async function refreshSessions(preferredId = null) {
+  try {
+    const data = await apiJson('/api/sessions');
+    const sessions = Array.isArray(data.sessions) ? data.sessions : [];
+    appState.sessions = sessions;
+
+    const sel = document.getElementById('session-select');
+    sel.innerHTML = '';
+
+    if (sessions.length === 0) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = '-- No active sessions --';
+      sel.appendChild(opt);
+      setActiveSession(null);
+      return;
+    }
+
+    for (const s of sessions) {
+      const opt = document.createElement('option');
+      opt.value = s.session_id;
+      const flags = [];
+      if (s.crashed) flags.push('CRASHED');
+      else if (s.running) flags.push('running');
+      else flags.push(s.status || 'stopped');
+      opt.textContent = `${s.session_id} — ${s.board_name || s.board_id} [${flags.join(', ')}]`;
+      sel.appendChild(opt);
+    }
+
+    const target =
+      (preferredId && sessions.some((s) => s.session_id === preferredId) && preferredId) ||
+      (appState.activeSessionId && sessions.some((s) => s.session_id === appState.activeSessionId) && appState.activeSessionId) ||
+      (data.active_session && sessions.some((s) => s.session_id === data.active_session) && data.active_session) ||
+      sessions[0].session_id;
+
+    sel.value = target;
+    if (target !== appState.activeSessionId || !appState.ws) {
+      setActiveSession(target);
+    }
+  } catch (err) {
+    toast(`Failed to list sessions: ${err.message}`, 'err');
+  }
+}
+
+function selectSession(sessionId) {
+  setActiveSession(sessionId || null);
+}
+
+function setActiveSession(sessionId) {
+  appState.activeSessionId = sessionId;
+  const hasSession = !!sessionId;
+
+  document.getElementById('emu-empty').style.display = hasSession ? 'none' : 'flex';
+  document.getElementById('emu-workspace').style.display = hasSession ? 'grid' : 'none';
+  document.getElementById('btn-screenshot').disabled = !hasSession;
+  document.getElementById('btn-hard-reset').disabled = !hasSession;
+  document.getElementById('btn-soft-reset').disabled = !hasSession;
+  document.getElementById('btn-stop-session').disabled = !hasSession;
+
+  if (!hasSession) {
+    disconnectWs();
+    appState.snapshot = null;
+    appState.peripheralRegistryKey = null;
+    appState.peripheralUpdaters.clear();
+    appState.buttonRefs.clear();
+    document.getElementById('hdr-chip').textContent = 'NO SESSION';
+    document.getElementById('hdr-sim-time').textContent = '0.000 s';
+    document.getElementById('hdr-speed').textContent = '0.00x RT';
+    const wsBadge = document.getElementById('hdr-ws');
+    wsBadge.textContent = 'IDLE';
+    wsBadge.className = 'badge';
+    document.getElementById('session-board-info').textContent = '';
+    resetEmuSdUi();
+    return;
+  }
+
+  // Clear stale screen & peripheral cards when switching sessions
+  appState.peripheralRegistryKey = null;
+  appState.peripheralUpdaters.clear();
+  appState.buttonRefs.clear();
+  document.getElementById('peripheral-cards').innerHTML = '';
+  document.getElementById('button-bar').innerHTML = '';
+  document.getElementById('emu-crash-panel').style.display = 'none';
+
+  // Fetch initial snapshot right away for snappy UX, then stream via WebSocket
+  fetchSessionState(sessionId);
+  connectWs(sessionId);
+  appState.emuSdPath = '/';
+  emuSdRefresh();
+}
+
+async function fetchSessionState(sessionId) {
+  try {
+    const snap = await apiJson(`/api/sessions/${encodeURIComponent(sessionId)}/state`);
+    if (appState.activeSessionId === sessionId) {
+      applySnapshot(snap);
+    }
+  } catch (_) {}
+}
+
+function disconnectWs() {
+  if (appState.wsReconnectTimer) {
+    clearTimeout(appState.wsReconnectTimer);
+    appState.wsReconnectTimer = null;
+  }
+  appState.wsSessionId = null;
+  if (appState.ws) {
+    const old = appState.ws;
+    appState.ws = null;
+    old.onopen = null;
+    old.onmessage = null;
+    old.onclose = null;
+    old.onerror = null;
+    try { old.close(); } catch (_) {}
+  }
+}
+
+function connectWs(sessionId) {
+  disconnectWs();
+  if (!sessionId) return;
+
+  appState.wsSessionId = sessionId;
+  const badge = document.getElementById('hdr-ws');
+  badge.textContent = 'CONNECTING...';
+  badge.className = 'badge busy';
+
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(`${proto}//${location.host}/api/sessions/${encodeURIComponent(sessionId)}/ws`);
+  ws.binaryType = 'blob';
+  appState.ws = ws;
+
+  ws.onopen = () => {
+    if (appState.ws !== ws) return;
+    badge.textContent = 'LIVE WS 60Hz';
+    badge.className = 'badge live';
+  };
+
+  ws.onmessage = (evt) => {
+    if (appState.ws !== ws) return;
+    if (typeof evt.data === 'string') {
+      try {
+        applySnapshot(JSON.parse(evt.data));
+      } catch (_) {}
+    } else if (evt.data instanceof Blob) {
+      applyPngBlob(evt.data);
+    }
+  };
+
+  ws.onclose = () => {
+    if (appState.ws !== ws) return;
+    appState.ws = null;
+    if (appState.activeSessionId === sessionId) {
+      badge.textContent = 'RECONNECTING...';
+      badge.className = 'badge busy';
+      appState.wsReconnectTimer = setTimeout(() => {
+        if (appState.activeSessionId === sessionId) {
+          connectWs(sessionId);
+        }
+      }, 1000);
+    }
+  };
+
+  ws.onerror = () => {
+    try { ws.close(); } catch (_) {}
+  };
+}
+
+function applyPngBlob(blob) {
+  const img = document.getElementById('screen');
+  const nextUrl = URL.createObjectURL(blob);
+  const oldUrl = appState.currentBlobUrl;
+  appState.currentBlobUrl = nextUrl;
+  img.onload = () => {
+    if (oldUrl) URL.revokeObjectURL(oldUrl);
+  };
+  img.src = nextUrl;
+}
+
+// =========================================================================
+// Session Actions (Reset, Stop, Screenshot, Touch, Button, Command)
+// =========================================================================
+async function resetSession(soft) {
+  if (!appState.activeSessionId) return;
+  try {
+    await apiJson(`/api/sessions/${encodeURIComponent(appState.activeSessionId)}/reset`, {
+      method: 'POST',
+      body: JSON.stringify({ soft: !!soft }),
+    });
+    toast(soft ? 'Soft reset triggered' : 'Hard reset triggered', 'ok');
+  } catch (err) {
+    toast(`Reset failed: ${err.message}`, 'err');
+  }
+}
+
+async function stopActiveSession() {
+  const id = appState.activeSessionId;
+  if (!id) return;
+  try {
+    await apiJson(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    toast(`Stopped session ${id}`, 'ok');
+    disconnectWs();
+    appState.activeSessionId = null;
+    await refreshSessions();
+  } catch (err) {
+    toast(`Stop failed: ${err.message}`, 'err');
+  }
+}
+
+async function takeScreenshot() {
+  const id = appState.activeSessionId;
+  if (!id) return;
+  try {
+    const resp = await fetch(`/api/sessions/${encodeURIComponent(id)}/screenshot?download=1`);
+    if (!resp.ok) throw new Error(`${resp.status} ${await resp.text()}`);
+    const disp = resp.headers.get('Content-Disposition') || '';
+    const m = disp.match(/filename="?([^";]+)"?/i);
+    const filename = m ? m[1] : `microemu-${id}.png`;
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    try {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  } catch (err) {
+    toast(`Screenshot failed: ${err.message}`, 'err');
+  }
+}
+
+async function sendTouch(body) {
+  const id = appState.activeSessionId;
+  if (!id) return;
+  try {
+    await fetch(`/api/sessions/${encodeURIComponent(id)}/touch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  } catch (_) {}
+}
+
+async function sendButton(peripheral_id, action, duration_ms) {
+  const id = appState.activeSessionId;
+  if (!id) return;
+  const payload = { peripheral_id, action };
+  if (duration_ms !== undefined) payload.duration_ms = duration_ms;
+  try {
+    await fetch(`/api/sessions/${encodeURIComponent(id)}/button`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  } catch (_) {}
+}
+
+async function sendPeripheralCmd(peripheral_id, command) {
+  const id = appState.activeSessionId;
+  if (!id) return;
+  try {
+    const res = await fetch(`/api/sessions/${encodeURIComponent(id)}/command`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ peripheral_id, command }),
+    });
+    if (!res.ok) {
+      toast(`Command failed (${res.status})`, 'err');
+    }
+  } catch (err) {
+    toast(`Command error: ${err.message}`, 'err');
+  }
+}
+
+// =========================================================================
+// Display Pointer Touch Events & Hover Readout
+// =========================================================================
+function screenCoords(evt) {
+  const img = document.getElementById('screen');
+  const rect = img.getBoundingClientRect();
+  const disp = appState.snapshot && appState.snapshot.display;
+  if (!disp || rect.width === 0 || rect.height === 0) return null;
+  const x = Math.round(((evt.clientX - rect.left) / rect.width) * (disp.width - 1));
+  const y = Math.round(((evt.clientY - rect.top) / rect.height) * (disp.height - 1));
+  return {
+    x: Math.max(0, Math.min(disp.width - 1, x)),
+    y: Math.max(0, Math.min(disp.height - 1, y)),
+  };
+}
+
+(function bindScreenPointerEvents() {
+  const screenEl = document.getElementById('screen');
+  const coordsEl = document.getElementById('pointer-coords');
+
+  screenEl.addEventListener('pointerdown', (e) => {
+    const disp = appState.snapshot && appState.snapshot.display;
+    const pt = screenCoords(e);
+    if (pt) coordsEl.textContent = `X: ${pt.x}, Y: ${pt.y}`;
+    if (!disp || !disp.touch_id || !pt) return;
+    appState.pointerDown = true;
+    try { screenEl.setPointerCapture(e.pointerId); } catch (_) {}
+    sendTouch({ peripheral_id: disp.touch_id, action: 'down', x: pt.x, y: pt.y, id: 0 });
+  });
+
+  screenEl.addEventListener('pointermove', (e) => {
+    const pt = screenCoords(e);
+    if (pt) coordsEl.textContent = `X: ${pt.x}, Y: ${pt.y}`;
+    if (!appState.pointerDown) return;
+    const disp = appState.snapshot && appState.snapshot.display;
+    if (!disp || !disp.touch_id || !pt) return;
+    sendTouch({ peripheral_id: disp.touch_id, action: 'move', x: pt.x, y: pt.y, id: 0 });
+  });
+
+  screenEl.addEventListener('pointerleave', () => {
+    if (!appState.pointerDown) {
+      coordsEl.textContent = 'X: —, Y: —';
+    }
+  });
+
+  const endTouch = () => {
+    if (!appState.pointerDown) return;
+    appState.pointerDown = false;
+    const disp = appState.snapshot && appState.snapshot.display;
+    if (disp && disp.touch_id) {
+      sendTouch({ peripheral_id: disp.touch_id, action: 'up', id: 0 });
+    }
+  };
+  window.addEventListener('pointerup', endTouch);
+  window.addEventListener('pointercancel', endTouch);
+})();
+
+// =========================================================================
+// Snapshot Application & Stable Interactive Peripheral Cards
+// =========================================================================
+function applySnapshot(snap) {
+  appState.snapshot = snap;
+
+  // Header telemetry
+  const boardName = (snap.board && snap.board.name) || 'microemu';
+  document.getElementById('session-board-info').innerHTML =
+    `<strong>${escHtml(boardName)}</strong> (${escHtml(snap.chip || '')})`;
+  document.getElementById('hdr-chip').textContent = (snap.chip || 'UNKNOWN').toUpperCase();
+  document.getElementById('hdr-sim-time').textContent = ((snap.sim_time_ns || 0) / 1e9).toFixed(3) + ' s';
+  document.getElementById('hdr-speed').textContent = (snap.realtime_ratio || 0).toFixed(2) + 'x RT';
+
+  // Display bezel & HUD
+  const bezel = document.getElementById('bezel');
+  const hud = document.getElementById('timing-hud');
+  const metaEl = document.getElementById('display-meta');
+  if (snap.display) {
+    const d = snap.display;
+    const shape = d.shape || 'rect';
+    bezel.className = 'bezel ' + shape;
+    if (shape === 'rounded-rect' && d.corner_radius) {
+      document.getElementById('screen').style.borderRadius = `${Math.min(48, d.corner_radius)}px`;
+    } else {
+      document.getElementById('screen').style.borderRadius = '';
+    }
+    metaEl.textContent = `${d.peripheral_id}: ${d.width}x${d.height} (${d.kind}) • refreshes: ${d.refresh_count}`;
+    hud.style.display = 'flex';
+    document.getElementById('hud-fps').textContent = (d.measured_fps || 0).toFixed(1);
+    document.getElementById('hud-latency').textContent =
+      d.last_refresh_ms >= 1000
+        ? (d.last_refresh_ms / 1000).toFixed(2) + ' s'
+        : (d.last_refresh_ms || 0).toFixed(1) + ' ms';
+
+    const statusEl = document.getElementById('hud-status');
+    const progWrap = document.getElementById('epd-progress-wrap');
+    const progBar = document.getElementById('epd-progress-bar');
+    if (d.busy) {
+      const pct = Math.round((d.refresh_progress || 0) * 100);
+      statusEl.textContent = `REFRESHING (${pct}%)`;
+      statusEl.style.color = 'var(--accent)';
+      progWrap.style.display = 'block';
+      progBar.style.width = `${pct}%`;
+    } else {
+      statusEl.textContent = 'IDLE';
+      statusEl.style.color = 'var(--ok)';
+      progWrap.style.display = 'none';
+    }
+  } else {
+    metaEl.textContent = 'No display on this board';
+    hud.style.display = 'none';
+  }
+
+  // Crash alert panel
+  renderSessionCrash(snap.last_crash);
+
+  // Peripherals (stable DOM: rebuild only if topology changes, otherwise update in place!)
+  syncPeripheralCards(snap.peripherals || []);
+
+  // Logs
+  renderUartLog();
+  renderEventLog();
+}
+
+function renderSessionCrash(crash) {
+  const panel = document.getElementById('emu-crash-panel');
+  if (!crash) {
+    panel.style.display = 'none';
+    return;
+  }
+  panel.style.display = 'flex';
+  document.getElementById('emu-crash-reason').textContent = crash.reason || 'Firmware crash';
+
+  const pcEl = document.getElementById('emu-crash-pc');
+  if (crash.pc) {
+    pcEl.textContent = `PC=${crash.pc}${crash.excvaddr ? ' EXCVADDR=' + crash.excvaddr : ''}`;
+    pcEl.style.display = 'inline-flex';
+  } else {
+    pcEl.style.display = 'none';
+  }
+
+  const symBadge = document.getElementById('emu-crash-sym-badge');
+  symBadge.style.display = crash.symbolized ? 'inline-flex' : 'none';
+
+  const hintEl = document.getElementById('emu-crash-hint');
+  if (crash.hint) {
+    hintEl.textContent = `Hint: ${crash.hint}`;
+    hintEl.style.display = 'block';
+  } else {
+    hintEl.style.display = 'none';
+  }
+
+  document.getElementById('emu-crash-formatted').textContent =
+    crash.formatted || JSON.stringify(crash, null, 2);
+}
+
+async function resymbolizeSessionCrash() {
+  const id = appState.activeSessionId;
+  if (!id) return;
+  const elfId = document.getElementById('emu-crash-elf-select').value;
+  const btn = document.getElementById('btn-resymbolize');
+  btn.disabled = true;
+  try {
+    const body = elfId ? { elf_upload_id: elfId } : {};
+    const res = await apiJson(`/api/sessions/${encodeURIComponent(id)}/crash`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+    if (res.crash) {
+      renderSessionCrash(res.crash);
+      toast(res.crash.symbolized ? 'Crash stack trace symbolized!' : 'Crash refreshed (no symbols resolved)', 'ok');
+    } else {
+      toast('No crash found in session', 'info');
+    }
+  } catch (err) {
+    toast(`Re-symbolize failed: ${err.message}`, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function syncPeripheralCards(peripherals) {
+  const topoKey = `${appState.activeSessionId}|` + peripherals.map((p) => `${p.id}:${p.kind}`).join(',');
+  if (appState.peripheralRegistryKey !== topoKey) {
+    buildPeripheralCards(peripherals);
+    appState.peripheralRegistryKey = topoKey;
+  }
+  // Update dynamic state values without replacing inputs/focus
+  for (const p of peripherals) {
+    if (p.kind === 'button') {
+      const btnRef = appState.buttonRefs.get(p.id);
+      if (btnRef) {
+        btnRef.holdBtn.classList.toggle('active', !!(p.state && p.state.pressed));
+      }
+      continue;
+    }
+    const updater = appState.peripheralUpdaters.get(p.id);
+    if (updater) updater(p.state || {});
+  }
+}
+
+function buildPeripheralCards(peripherals) {
+  const btnBar = document.getElementById('button-bar');
+  const grid = document.getElementById('peripheral-cards');
+  btnBar.innerHTML = '';
+  grid.innerHTML = '';
+  appState.peripheralUpdaters.clear();
+  appState.buttonRefs.clear();
+
+  for (const p of peripherals) {
+    if (p.kind === 'button') {
+      const wrap = document.createElement('div');
+      wrap.className = 'row';
+      wrap.style.gap = '4px';
+
+      const holdBtn = document.createElement('button');
+      holdBtn.textContent = (p.state && p.state.label) || p.id;
+      holdBtn.title = 'Hold to press, release to let go';
+      holdBtn.onpointerdown = (e) => { e.preventDefault(); sendButton(p.id, 'press'); };
+      holdBtn.onpointerup = () => sendButton(p.id, 'release');
+      holdBtn.onpointerleave = (e) => { if (e.buttons) sendButton(p.id, 'release'); };
+
+      const clickBtn = document.createElement('button');
+      clickBtn.className = 'sm';
+      clickBtn.textContent = 'Click';
+      clickBtn.title = `Tap ${p.id} (80ms)`;
+      clickBtn.onclick = () => sendButton(p.id, 'click', 80);
+
+      wrap.append(holdBtn, clickBtn);
+      btnBar.appendChild(wrap);
+      appState.buttonRefs.set(p.id, { holdBtn, clickBtn });
+      continue;
+    }
+
+    const card = document.createElement('div');
+    card.className = 'card';
+
+    const title = document.createElement('div');
+    title.className = 'card-title';
+    title.innerHTML = `<span>${escHtml(p.id)}</span><span class="sub">${escHtml(p.kind)}</span>`;
+    card.appendChild(title);
+
+    const dynamicUpdaters = [];
+    const st = p.state || {};
+
+    // 1) LED strip / NeoPixels / RGB composite LED
+    if (p.kind === 'ws2812' || p.kind === 'rgb-composite-led' || Array.isArray(st.leds)) {
+      const strip = document.createElement('div');
+      strip.className = 'led-strip';
+      card.appendChild(strip);
+      dynamicUpdaters.push((s) => {
+        const leds = Array.isArray(s.leds) ? s.leds : [];
+        if (strip.childElementCount !== leds.length) {
+          strip.innerHTML = '';
+          for (let i = 0; i < leds.length; i++) {
+            const dot = document.createElement('div');
+            dot.className = 'led-dot';
+            strip.appendChild(dot);
+          }
+        }
+        for (let i = 0; i < leds.length; i++) {
+          const [r, g, b] = leds[i];
+          const dot = strip.children[i];
+          dot.style.background = `rgb(${r},${g},${b})`;
+          dot.style.boxShadow = (r + g + b > 20) ? `0 0 10px rgba(${r},${g},${b},0.75)` : 'none';
+          dot.title = `LED #${i}: rgb(${r}, ${g}, ${b})`;
+        }
+      });
+    }
+
+    // 2) Frontlight (LM3630A)
+    if (p.kind === 'lm3630a') {
+      const box = document.createElement('div');
+      box.innerHTML = `
+        <div class="meter-row"><span style="width:42px" class="muted">Warm</span><div class="meter-track"><div class="meter-fill warm" data-k="warm"></div></div><span class="mono" style="width:36px;text-align:right" data-v="warm">0%</span></div>
+        <div class="meter-row"><span style="width:42px" class="muted">Cool</span><div class="meter-track"><div class="meter-fill cool" data-k="cool"></div></div><span class="mono" style="width:36px;text-align:right" data-v="cool">0%</span></div>
+      `;
+      card.appendChild(box);
+      dynamicUpdaters.push((s) => {
+        const w = Math.round(Math.max(0, Math.min(1, s.warm || 0)) * 100);
+        const c = Math.round(Math.max(0, Math.min(1, s.cool || 0)) * 100);
+        box.querySelector('[data-k="warm"]').style.width = `${w}%`;
+        box.querySelector('[data-v="warm"]').textContent = `${w}%`;
+        box.querySelector('[data-k="cool"]').style.width = `${c}%`;
+        box.querySelector('[data-v="cool"]').textContent = `${c}%`;
+      });
+    }
+
+    // 3) PWM Output (Backlight / Haptic / Frontlight / Status LED)
+    if (p.kind === 'pwm-output') {
+      const box = document.createElement('div');
+      box.innerHTML = `
+        <div class="meter-row"><span class="badge sm" data-role></span><div class="meter-track"><div class="meter-fill" data-bar></div></div><span class="mono" data-val>0%</span></div>
+      `;
+      card.appendChild(box);
+      dynamicUpdaters.push((s) => {
+        const pct = Math.round(Math.max(0, Math.min(1, s.level || 0)) * 100);
+        box.querySelector('[data-role]').textContent = s.role || 'pwm';
+        box.querySelector('[data-bar]').style.width = `${pct}%`;
+        box.querySelector('[data-val]').textContent = `${pct}%${s.freq_hz ? ' • ' + s.freq_hz + 'Hz' : ''}`;
+      });
+    }
+
+    // 4) Buzzer & Speaker Amp
+    if (p.kind === 'buzzer') {
+      const info = document.createElement('div');
+      info.className = 'row';
+      info.innerHTML = `<span class="badge" data-act>IDLE</span><span class="kv mono" data-freq>0 Hz</span>`;
+      card.appendChild(info);
+      dynamicUpdaters.push((s) => {
+        const b = info.querySelector('[data-act]');
+        b.textContent = s.active ? 'SOUNDING' : 'SILENT';
+        b.className = s.active ? 'badge live' : 'badge';
+        info.querySelector('[data-freq]').textContent = `${s.freq_hz || 0} Hz • tones: ${s.tone_count || 0}`;
+      });
+    }
+
+    if (p.kind === 'aw88298') {
+      const box = document.createElement('div');
+      box.innerHTML = `<div class="meter-row"><span class="muted">RMS</span><div class="meter-track"><div class="meter-fill ok" data-bar></div></div><span class="mono" data-val>0.00</span></div>`;
+      card.appendChild(box);
+      dynamicUpdaters.push((s) => {
+        const rms = Math.max(0, Math.min(1, s.speaker_rms || 0));
+        box.querySelector('[data-bar]').style.width = `${Math.round(rms * 100)}%`;
+        box.querySelector('[data-val]').textContent = rms.toFixed(2);
+      });
+    }
+
+    // 5) Si12T Capacitive Touch Zones
+    if (p.kind === 'si12t') {
+      const row = document.createElement('div');
+      row.className = 'row';
+      for (let z = 0; z < 3; z++) {
+        const b = document.createElement('button');
+        b.textContent = `Zone ${z}`;
+        b.onpointerdown = (e) => { e.preventDefault(); sendTouch({ peripheral_id: p.id, action: 'zone', zone: z, intensity: 3 }); };
+        b.onpointerup = () => sendTouch({ peripheral_id: p.id, action: 'zone', zone: z, intensity: 0 });
+        b.onpointerleave = (e) => { if (e.buttons) sendTouch({ peripheral_id: p.id, action: 'zone', zone: z, intensity: 0 }); };
+        row.appendChild(b);
+      }
+      card.appendChild(row);
+    }
+
+    // 6) IMU (BMI270)
+    if (p.kind === 'bmi270') {
+      const presets = document.createElement('div');
+      presets.className = 'row';
+      for (const [lbl, ax, ay, az] of [
+        ['Flat', 0, 0, 1],
+        ['Tilt L', -0.8, 0, 0.6],
+        ['Tilt R', 0.8, 0, 0.6],
+        ['Tilt Up', 0, 0.8, 0.6],
+        ['Face Down', 0, 0, -1],
+      ]) {
+        const b = document.createElement('button');
+        b.className = 'sm';
+        b.textContent = lbl;
+        b.onclick = () => sendPeripheralCmd(p.id, { cmd: 'set_imu', ax, ay, az, gx: 0, gy: 0, gz: 0 });
+        presets.appendChild(b);
+      }
+      const custom = document.createElement('div');
+      custom.className = 'row';
+      custom.style.marginTop = '6px';
+      const axIn = makeNumInput('ax', 0, 0.1);
+      const ayIn = makeNumInput('ay', 0, 0.1);
+      const azIn = makeNumInput('az', 1, 0.1);
+      const applyBtn = document.createElement('button');
+      applyBtn.className = 'sm';
+      applyBtn.textContent = 'Set Accel (g)';
+      applyBtn.onclick = () => sendPeripheralCmd(p.id, {
+        cmd: 'set_imu',
+        ax: parseFloat(axIn.value) || 0,
+        ay: parseFloat(ayIn.value) || 0,
+        az: parseFloat(azIn.value) || 0,
+        gx: 0, gy: 0, gz: 0,
+      });
+      custom.append(axIn, ayIn, azIn, applyBtn);
+      card.append(presets, custom);
+    }
+
+    // 7) Magnetometer (BMM150)
+    if (p.kind === 'bmm150') {
+      const row = document.createElement('div');
+      row.className = 'row';
+      for (const [lbl, mx, my, mz] of [['N', 0, 30, -40], ['E', 30, 0, -40], ['S', 0, -30, -40], ['W', -30, 0, -40]]) {
+        const b = document.createElement('button');
+        b.className = 'sm';
+        b.textContent = lbl;
+        b.onclick = () => sendPeripheralCmd(p.id, { cmd: 'set_mag', mx, my, mz });
+        row.appendChild(b);
+      }
+      const row2 = document.createElement('div');
+      row2.className = 'row';
+      row2.style.marginTop = '6px';
+      const mx = makeNumInput('mx', 0, 1);
+      const my = makeNumInput('my', 30, 1);
+      const mz = makeNumInput('mz', -40, 1);
+      const btn = document.createElement('button');
+      btn.className = 'sm';
+      btn.textContent = 'Set µT';
+      btn.onclick = () => sendPeripheralCmd(p.id, {
+        cmd: 'set_mag',
+        mx: parseFloat(mx.value) || 0,
+        my: parseFloat(my.value) || 0,
+        mz: parseFloat(mz.value) || 0,
+      });
+      row2.append(mx, my, mz, btn);
+      card.append(row, row2);
+    }
+
+    // 8) Environment (SHT40)
+    if (p.kind === 'sht40') {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const tIn = makeNumInput('°C', 24.5, 0.5);
+      const hIn = makeNumInput('%RH', 50, 1);
+      const btn = document.createElement('button');
+      btn.className = 'sm';
+      btn.textContent = 'Set Env';
+      btn.onclick = () => sendPeripheralCmd(p.id, {
+        cmd: 'set_environment',
+        temp_c: parseFloat(tIn.value) || 25,
+        humidity_pct: parseFloat(hIn.value) || 50,
+      });
+      row.append(tIn, hIn, btn);
+      card.appendChild(row);
+    }
+
+    // 9) Light & Proximity (LTR553)
+    if (p.kind === 'ltr553') {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const luxIn = makeNumInput('lux', 250, 10);
+      const proxIn = makeNumInput('prox', 0, 50);
+      const btn = document.createElement('button');
+      btn.className = 'sm';
+      btn.textContent = 'Apply';
+      btn.onclick = () => sendPeripheralCmd(p.id, {
+        cmd: 'set_light_prox',
+        lux: parseFloat(luxIn.value) || 0,
+        proximity: parseInt(proxIn.value, 10) || 0,
+      });
+      row.append(luxIn, proxIn, btn);
+      card.appendChild(row);
+    }
+
+    // 10) Battery / PMIC override controls
+    if (['battery-adc', 'axp2101', 'm5pm1', 'cw2015', 'ina226', 'ip2315'].includes(p.kind)) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const mvIn = makeNumInput('mV', 4050, 50);
+      const pctIn = makeNumInput('%', 85, 5);
+      const chgWrap = document.createElement('label');
+      chgWrap.className = 'check';
+      chgWrap.style.fontSize = '11px';
+      const chgCb = document.createElement('input');
+      chgCb.type = 'checkbox';
+      chgCb.checked = true;
+      chgWrap.append(chgCb, 'Chg');
+
+      const vbusWrap = document.createElement('label');
+      vbusWrap.className = 'check';
+      vbusWrap.style.fontSize = '11px';
+      const vbusCb = document.createElement('input');
+      vbusCb.type = 'checkbox';
+      vbusCb.checked = true;
+      vbusWrap.append(vbusCb, 'VBUS');
+
+      const btn = document.createElement('button');
+      btn.className = 'sm';
+      btn.textContent = 'Set Batt';
+      btn.onclick = () => sendPeripheralCmd(p.id, {
+        cmd: 'set_battery',
+        voltage_mv: Math.max(0, parseInt(mvIn.value, 10) || 3800),
+        percent: Math.max(0, Math.min(100, parseInt(pctIn.value, 10) || 80)),
+        charging: chgCb.checked,
+        vbus_present: vbusCb.checked,
+      });
+      row.append(mvIn, pctIn, chgWrap, vbusWrap, btn);
+      card.appendChild(row);
+    }
+
+    // 11) LoRa (SX1262)
+    if (p.kind === 'sx1262') {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.className = 'sm';
+      inp.style.flex = '1';
+      inp.placeholder = 'LoRa RX text';
+      inp.value = 'Hello LoRa!';
+      const rssi = makeNumInput('RSSI', -60, 1);
+      rssi.style.width = '58px';
+      const btn = document.createElement('button');
+      btn.className = 'sm';
+      btn.textContent = 'Inject RX';
+      btn.onclick = () => sendPeripheralCmd(p.id, {
+        cmd: 'lora_inject_rx',
+        payload: Array.from(new TextEncoder().encode(inp.value)),
+        rssi: parseInt(rssi.value, 10) || -60,
+        snr: 10,
+      });
+      row.append(inp, rssi, btn);
+      card.appendChild(row);
+    }
+
+    // 12) NFC (ST25R3916)
+    if (p.kind === 'st25r3916') {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const ndef = document.createElement('input');
+      ndef.type = 'text';
+      ndef.className = 'sm';
+      ndef.style.flex = '1';
+      ndef.value = 'microemu-tag';
+      ndef.placeholder = 'NDEF text';
+      const b1 = document.createElement('button');
+      b1.className = 'sm';
+      b1.textContent = 'Tap Tag';
+      b1.onclick = () => sendPeripheralCmd(p.id, {
+        cmd: 'nfc_tag_present',
+        uid: [0x04, 0xA1, 0xB2, 0xC3],
+        ndef_text: ndef.value || null,
+      });
+      const b2 = document.createElement('button');
+      b2.className = 'sm';
+      b2.textContent = 'Remove';
+      b2.onclick = () => sendPeripheralCmd(p.id, { cmd: 'nfc_tag_remove' });
+      row.append(ndef, b1, b2);
+      card.appendChild(row);
+    }
+
+    // 13) IR Transceiver
+    if (p.kind === 'ir-transceiver' && st.rx_pin !== null) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const addrIn = document.createElement('input');
+      addrIn.type = 'text'; addrIn.className = 'sm mono'; addrIn.style.width = '70px'; addrIn.value = '0x00FF'; addrIn.title = 'NEC Address (hex)';
+      const cmdIn = document.createElement('input');
+      cmdIn.type = 'text'; cmdIn.className = 'sm mono'; cmdIn.style.width = '60px'; cmdIn.value = '0x45'; cmdIn.title = 'NEC Command (hex)';
+      const btn = document.createElement('button');
+      btn.className = 'sm';
+      btn.textContent = 'Send NEC';
+      btn.onclick = () => sendPeripheralCmd(p.id, {
+        cmd: 'ir_send_nec',
+        address: parseInt(addrIn.value, 16) || 0x00FF,
+        command: (parseInt(cmdIn.value, 16) || 0x45) & 0xFF,
+      });
+      row.append(addrIn, cmdIn, btn);
+      card.appendChild(row);
+    }
+
+    // 14) Microphone Tone Injector (pdm-mic, es8311, es7210)
+    if (['pdm-mic', 'es8311', 'es7210'].includes(p.kind)) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const hz = makeNumInput('Hz', 440, 20);
+      const ms = makeNumInput('ms', 250, 50);
+      const btn = document.createElement('button');
+      btn.className = 'sm';
+      btn.textContent = 'Inject Tone';
+      btn.onclick = () => sendPeripheralCmd(p.id, {
+        cmd: 'mic_inject_tone',
+        freq_hz: parseFloat(hz.value) || 440,
+        duration_ms: parseInt(ms.value, 10) || 250,
+      });
+      row.append(hz, ms, btn);
+      card.appendChild(row);
+    }
+
+    // 15) Camera synthetic pattern (gc0308)
+    if (p.kind === 'gc0308') {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const sel = document.createElement('select');
+      sel.className = 'sm';
+      for (const pat of ['color-bars', 'checker', 'gradient', 'solid']) {
+        const o = document.createElement('option');
+        o.value = pat;
+        o.textContent = pat;
+        if (st.pattern === pat) o.selected = true;
+        sel.appendChild(o);
+      }
+      const btn = document.createElement('button');
+      btn.className = 'sm';
+      btn.textContent = 'Set Pattern';
+      btn.onclick = () => sendPeripheralCmd(p.id, { cmd: 'camera_set_pattern', pattern: sel.value });
+      row.append(sel, btn);
+      card.appendChild(row);
+    }
+
+    // 16) Servo Bus telemetry (scs0009-bus)
+    if (p.kind === 'scs0009-bus') {
+      const box = document.createElement('div');
+      card.appendChild(box);
+      dynamicUpdaters.push((s) => {
+        const servos = Array.isArray(s.servos) ? s.servos : [];
+        box.innerHTML = servos.map((sv) => {
+          const pct = Math.max(0, Math.min(100, ((sv.pos || 0) / 1023) * 100));
+          return `<div class="meter-row">
+            <span style="width:70px" class="muted">${escHtml(sv.name || ('ID ' + sv.id))}</span>
+            <div class="meter-track"><div class="meter-fill" style="width:${pct.toFixed(1)}%"></div></div>
+            <span class="mono" style="width:58px;text-align:right">${sv.angle_deg ?? 0}°</span>
+          </div>`;
+        }).join('');
+      });
+    }
+
+    // Raw JSON telemetry readout (always updated cleanly)
+    const pre = document.createElement('pre');
+    pre.className = 'mini-state';
+    card.appendChild(pre);
+    dynamicUpdaters.push((s) => {
+      pre.textContent = JSON.stringify(s, null, 2);
+    });
+
+    appState.peripheralUpdaters.set(p.id, (s) => {
+      for (const fn of dynamicUpdaters) fn(s);
+    });
+
+    grid.appendChild(card);
+  }
+}
+
+function makeNumInput(placeholder, defaultVal, step = 1) {
+  const inp = document.createElement('input');
+  inp.type = 'number';
+  inp.className = 'sm num';
+  inp.step = String(step);
+  inp.placeholder = placeholder;
+  inp.title = placeholder;
+  inp.value = String(defaultVal);
+  return inp;
+}
+
+function renderUartLog() {
+  const snap = appState.snapshot;
+  const el = document.getElementById('uart-log');
+  if (!snap) { el.textContent = ''; return; }
+  const filter = (document.getElementById('uart-filter').value || '').toLowerCase();
+  const incStderr = document.getElementById('uart-stderr-toggle').checked;
+  let lines = (snap.uart_lines || []).slice();
+  if (incStderr && Array.isArray(snap.stderr_lines) && snap.stderr_lines.length > 0) {
+    lines = lines.concat(snap.stderr_lines.map((l) => `[stderr] ${l}`));
+  }
+  document.getElementById('uart-count').textContent = `(${lines.length} lines)`;
+  if (filter) {
+    lines = lines.filter((l) => l.toLowerCase().includes(filter));
+  }
+  el.textContent = lines.slice(-200).join('\n');
+  if (document.getElementById('uart-autoscroll').checked) {
+    el.scrollTop = el.scrollHeight;
+  }
+}
+
+function renderEventLog() {
+  const snap = appState.snapshot;
+  const el = document.getElementById('event-log');
+  if (!snap) { el.textContent = ''; return; }
+  const filter = (document.getElementById('event-filter').value || '').toLowerCase();
+  let lines = (snap.event_log || []).slice();
+  document.getElementById('event-count').textContent = `(${lines.length} events)`;
+  if (filter) {
+    lines = lines.filter((l) => l.toLowerCase().includes(filter));
+  }
+  el.textContent = lines.slice(-100).join('\n');
+  if (document.getElementById('event-autoscroll').checked) {
+    el.scrollTop = el.scrollHeight;
+  }
+}
+
+// =========================================================================
+// TAB 2: Configure & Launch (Boards, TOML Validation, Uploads, Launch)
+// =========================================================================
+async function loadBoards() {
+  try {
+    const data = await apiJson('/api/boards');
+    appState.boards = Array.isArray(data.boards) ? data.boards : [];
+    document.getElementById('cfg-boards-dir').textContent = data.boards_dir || '';
+
+    const sel = document.getElementById('cfg-board-select');
+    const prev = sel.value;
+    sel.innerHTML = '';
+
+    if (appState.boards.length === 0) {
+      sel.innerHTML = '<option value="">No boards found</option>';
+      return;
+    }
+
+    for (const b of appState.boards) {
+      const opt = document.createElement('option');
+      opt.value = b.id;
+      opt.textContent = `${b.name} (${(b.chip || '').toUpperCase()} • ${b.peripheral_count ?? 0} peripherals)`;
+      sel.appendChild(opt);
+    }
+
+    const pick = (prev && appState.boards.some((b) => b.id === prev)) ? prev : appState.boards[0].id;
+    sel.value = pick;
+    await loadBoardDetail(pick);
+  } catch (err) {
+    toast(`Failed to load boards: ${err.message}`, 'err');
+  }
+}
+
+async function loadBoardDetail(boardId) {
+  if (!boardId) return;
+  try {
+    const data = await apiJson(`/api/boards/${encodeURIComponent(boardId)}`);
+    appState.loadedBoardId = boardId;
+    appState.loadedBoardToml = data.toml || '';
+    document.getElementById('cfg-board-toml').value = appState.loadedBoardToml;
+    document.getElementById('cfg-validate-result').style.display = 'none';
+
+    const meta = document.getElementById('cfg-board-meta');
+    const pills = [];
+    if (data.soc && data.soc.chip) pills.push(`<span class="badge info">${escHtml(String(data.soc.chip).toUpperCase())}</span>`);
+    if (data.board && data.board.manufacturer) pills.push(`<span class="badge">${escHtml(data.board.manufacturer)}</span>`);
+    if (Array.isArray(data.peripherals)) pills.push(`<span class="badge">${data.peripherals.length} peripherals</span>`);
+    if (data.display && data.display.width) pills.push(`<span class="badge">${data.display.width}×${data.display.height} display</span>`);
+    if (data.path) pills.push(`<span class="badge mono" title="${escHtml(data.path)}">${escHtml(data.path.split('/').pop())}</span>`);
+    meta.innerHTML = pills.join('');
+  } catch (err) {
+    toast(`Failed to load board ${boardId}: ${err.message}`, 'err');
+  }
+}
+
+function onBoardSourceModeChange() {
+  // Handled at launch time; kept for future visual cues
+}
+
+document.getElementById('cfg-board-toml').addEventListener('input', () => {
+  if (document.getElementById('cfg-board-toml').value !== appState.loadedBoardToml) {
+    document.getElementById('board-src-custom').checked = true;
+  }
+});
+
+async function validateBoardToml() {
+  const toml_content = document.getElementById('cfg-board-toml').value;
+  const box = document.getElementById('cfg-validate-result');
+  box.style.display = 'block';
+  box.className = 'banner info';
+  box.textContent = 'Validating TOML...';
+  try {
+    const res = await apiJson('/api/boards/validate', {
+      method: 'POST',
+      body: JSON.stringify({ toml_content }),
+    });
+    if (res.valid) {
+      box.className = 'banner ok';
+      const summary = res.summary ? (typeof res.summary === 'string' ? res.summary : JSON.stringify(res.summary)) : 'Board TOML is valid.';
+      box.innerHTML = `<strong>✓ Valid Board TOML</strong><span class="mono" style="font-size:11.5px">${escHtml(summary)}</span>`;
+    } else {
+      box.className = 'banner err';
+      box.innerHTML = `<strong>✗ Validation Error</strong><span class="mono" style="font-size:11.5px">${escHtml(res.error || 'Unknown error')}</span>`;
+    }
+  } catch (err) {
+    box.className = 'banner err';
+    box.innerHTML = `<strong>✗ Validation Failed</strong><span class="mono" style="font-size:11.5px">${escHtml(err.message)}</span>`;
+  }
+}
+
+async function saveBoardToml() {
+  const toml_content = document.getElementById('cfg-board-toml').value;
+  const save_name = document.getElementById('cfg-save-name').value.trim();
+  if (!save_name) {
+    toast('Enter a filename to save (e.g. my-board.toml)', 'err');
+    return;
+  }
+  const box = document.getElementById('cfg-validate-result');
+  box.style.display = 'block';
+  box.className = 'banner info';
+  box.textContent = 'Validating and saving TOML...';
+  try {
+    const res = await apiJson('/api/boards/validate', {
+      method: 'POST',
+      body: JSON.stringify({ toml_content, save_name }),
+    });
+    if (res.valid) {
+      box.className = 'banner ok';
+      box.innerHTML = `<strong>✓ Saved Board TOML</strong><span class="mono" style="font-size:11.5px">${escHtml(res.saved_path || save_name)}</span>`;
+      toast(`Saved ${save_name}`, 'ok');
+      await loadBoards();
+    } else {
+      box.className = 'banner err';
+      box.innerHTML = `<strong>✗ Save Failed (Invalid TOML)</strong><span class="mono" style="font-size:11.5px">${escHtml(res.error || 'Invalid TOML')}</span>`;
+    }
+  } catch (err) {
+    box.className = 'banner err';
+    box.innerHTML = `<strong>✗ Save Error</strong><span class="mono" style="font-size:11.5px">${escHtml(err.message)}</span>`;
+  }
+}
+
+// ---- Uploads ----
+async function loadUploads() {
+  try {
+    const data = await apiJson('/api/uploads');
+    appState.uploads = Array.isArray(data.uploads) ? data.uploads : [];
+    renderUploadsTable();
+    refreshUploadDropdowns();
+  } catch (err) {
+    toast(`Failed to load uploads: ${err.message}`, 'err');
+  }
+}
+
+async function uploadArtifactFile(file, kind) {
+  if (!file) return;
+  const statusEl = document.getElementById('upload-status-msg');
+  statusEl.style.display = 'block';
+  statusEl.textContent = `Uploading ${file.name} (${fmtBytes(file.size)}) as ${kind}...`;
+
+  try {
+    const url = `/api/uploads?filename=${encodeURIComponent(file.name)}&kind=${encodeURIComponent(kind)}`;
+    const buf = await file.arrayBuffer();
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: buf,
+    });
+    const text = await res.text();
+    let data = {};
+    try { data = JSON.parse(text); } catch (_) { data = { error: text }; }
+    if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`);
+
+    statusEl.textContent = `Uploaded ${data.filename} (${fmtBytes(data.size_bytes)})`;
+    toast(`Uploaded ${data.filename}`, 'ok');
+    await loadUploads();
+    // Auto-select newly uploaded artifact for launch
+    selectArtifact(data.kind || kind, data.id);
+  } catch (err) {
+    statusEl.textContent = `Upload failed: ${err.message}`;
+    toast(`Upload failed: ${err.message}`, 'err');
+  }
+}
+
+function handleFileInput(input, kind) {
+  const file = input.files && input.files[0];
+  if (file) uploadArtifactFile(file, kind);
+  input.value = '';
+}
+
+(function bindDropzones() {
+  document.querySelectorAll('.dropzone').forEach((zone) => {
+    const kind = zone.dataset.kind;
+    zone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      zone.classList.add('dragover');
+    });
+    zone.addEventListener('dragleave', () => zone.classList.remove('dragover'));
+    zone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      zone.classList.remove('dragover');
+      const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (file) uploadArtifactFile(file, kind);
+    });
+  });
+})();
+
+function selectArtifact(kind, uploadId) {
+  if (!['firmware', 'elf', 'sd', 'efuse'].includes(kind)) return;
+  const item = appState.uploads.find((u) => u.id === uploadId) || null;
+  appState.selectedArtifacts[kind] = item;
+  renderSelectedArtifacts();
+  renderUploadsTable();
+}
+
+function clearSelectedArtifact(kind) {
+  appState.selectedArtifacts[kind] = null;
+  renderSelectedArtifacts();
+  renderUploadsTable();
+}
+
+function renderSelectedArtifacts() {
+  for (const kind of ['firmware', 'elf', 'sd', 'efuse']) {
+    const item = appState.selectedArtifacts[kind];
+    const el = document.getElementById(`sel-${kind}-label`);
+    if (el) {
+      el.textContent = item ? `${item.filename} (${fmtBytes(item.size_bytes)})` : (kind === 'firmware' ? 'None selected' : 'None');
+      el.style.color = item ? 'var(--text)' : 'var(--muted)';
+    }
+  }
+  const browseBtn = document.getElementById('btn-cfg-browse-sd');
+  if (browseBtn) {
+    browseBtn.disabled = !appState.selectedArtifacts.sd;
+    if (!appState.selectedArtifacts.sd) {
+      appState.cfgSdBrowserOpen = false;
+      const box = document.getElementById('cfg-sd-browser');
+      if (box) box.style.display = 'none';
+    }
+  }
+}
+
+async function deleteUpload(id) {
+  try {
+    await apiJson(`/api/uploads/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    for (const k of Object.keys(appState.selectedArtifacts)) {
+      if (appState.selectedArtifacts[k] && appState.selectedArtifacts[k].id === id) {
+        appState.selectedArtifacts[k] = null;
+      }
+    }
+    toast('Deleted artifact', 'ok');
+    await loadUploads();
+    renderSelectedArtifacts();
+  } catch (err) {
+    toast(`Delete failed: ${err.message}`, 'err');
+  }
+}
+
+function renderUploadsTable() {
+  const tbody = document.getElementById('uploads-tbody');
+  if (appState.uploads.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="4" class="muted">No uploaded artifacts yet. Drop files above to upload.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = '';
+  for (const u of appState.uploads) {
+    const isSel = appState.selectedArtifacts[u.kind] && appState.selectedArtifacts[u.kind].id === u.id;
+    const tr = document.createElement('tr');
+    if (isSel) tr.className = 'selected-row';
+    tr.innerHTML = `
+      <td class="mono" style="max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escHtml(u.filename)}">${escHtml(u.filename)}</td>
+      <td><span class="badge ${u.kind === 'firmware' ? 'info' : ''}">${escHtml(u.kind)}</span></td>
+      <td class="mono">${fmtBytes(u.size_bytes)}</td>
+      <td style="text-align:right; white-space:nowrap">
+        <button class="sm ${isSel ? 'active' : ''}" onclick="selectArtifact('${escHtml(u.kind)}', '${escHtml(u.id)}')">${isSel ? 'Selected' : 'Select'}</button>
+        <button class="sm danger" onclick="deleteUpload('${escHtml(u.id)}')">Delete</button>
+      </td>
+    `;
+    tbody.appendChild(tr);
+  }
+}
+
+function refreshUploadDropdowns() {
+  const elfs = appState.uploads.filter((u) => u.kind === 'elf');
+  const fws = appState.uploads.filter((u) => u.kind === 'firmware');
+
+  // Emulator crash ELF dropdown & Hardware crash ELF dropdown
+  for (const selId of ['emu-crash-elf-select', 'hw-crash-elf-select']) {
+    const sel = document.getElementById(selId);
+    const prev = sel.value;
+    sel.innerHTML = '<option value="">-- Select uploaded .elf --</option>';
+    for (const e of elfs) {
+      const opt = document.createElement('option');
+      opt.value = e.id;
+      opt.textContent = `${e.filename} (${fmtBytes(e.size_bytes)})`;
+      sel.appendChild(opt);
+    }
+    if (prev && elfs.some((e) => e.id === prev)) sel.value = prev;
+    else if (elfs.length === 1) sel.value = elfs[0].id;
+  }
+
+  // Hardware server firmware dropdown
+  const hwSel = document.getElementById('hw-server-fw-select');
+  const prevFw = hwSel.value;
+  hwSel.innerHTML = '<option value="">-- Select uploaded firmware --</option>';
+  for (const f of fws) {
+    const opt = document.createElement('option');
+    opt.value = f.id;
+    opt.textContent = `${f.filename} (${fmtBytes(f.size_bytes)})`;
+    hwSel.appendChild(opt);
+  }
+  if (prevFw && fws.some((f) => f.id === prevFw)) hwSel.value = prevFw;
+  else if (fws.length > 0 && !prevFw) hwSel.value = fws[0].id;
+  updateHwFwInfo();
+  refreshSdUploadDropdowns();
+}
+
+// ---- Launch Emulator ----
+async function launchEmulator() {
+  const errBox = document.getElementById('launch-error');
+  errBox.style.display = 'none';
+
+  const useCustom = document.getElementById('board-src-custom').checked;
+  const boardId = document.getElementById('cfg-board-select').value;
+  const boardToml = document.getElementById('cfg-board-toml').value;
+
+  const body = {};
+  if (useCustom) {
+    if (!boardToml.trim()) {
+      errBox.textContent = 'Custom Board TOML is empty.';
+      errBox.style.display = 'block';
+      return;
+    }
+    body.board_toml = boardToml;
+  } else {
+    if (!boardId) {
+      errBox.textContent = 'Please select a board first.';
+      errBox.style.display = 'block';
+      return;
+    }
+    body.board = boardId;
+  }
+
+  if (appState.selectedArtifacts.firmware) body.firmware_upload_id = appState.selectedArtifacts.firmware.id;
+  if (appState.selectedArtifacts.elf) body.elf_upload_id = appState.selectedArtifacts.elf.id;
+  if (appState.selectedArtifacts.sd) body.sd_upload_id = appState.selectedArtifacts.sd.id;
+  if (appState.selectedArtifacts.efuse) body.efuse_upload_id = appState.selectedArtifacts.efuse.id;
+
+  const sessionId = document.getElementById('opt-session-id').value.trim();
+  if (sessionId) body.session_id = sessionId;
+
+  const gdbPortStr = document.getElementById('opt-gdb-port').value.trim();
+  if (gdbPortStr) body.gdb_port = parseInt(gdbPortStr, 10);
+  if (document.getElementById('opt-gdb-halt').checked) body.gdb_halt = true;
+
+  const net = document.getElementById('opt-net').value;
+  if (net) body.net = net;
+
+  const wifiSsid = document.getElementById('opt-wifi-ssid').value.trim();
+  if (wifiSsid) body.wifi_ssid = wifiSsid;
+  const wifiPass = document.getElementById('opt-wifi-pass').value;
+  if (wifiPass) body.wifi_password = wifiPass;
+
+  const extraArgsStr = document.getElementById('opt-extra-args').value.trim();
+  if (extraArgsStr) {
+    body.extra_args = extraArgsStr.split(/\s+/).filter(Boolean);
+  }
+
+  const btn = document.getElementById('btn-launch-emu');
+  const origLabel = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Launching...';
+
+  try {
+    const res = await apiJson('/api/sessions', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+    toast(`Launched session ${res.session_id}`, 'ok');
+    await refreshSessions(res.session_id);
+    switchTab('emulator');
+  } catch (err) {
+    errBox.textContent = `Launch failed: ${err.message}`;
+    errBox.style.display = 'block';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origLabel;
+  }
+}
+
+// =========================================================================
+// TAB 3: Real Hardware (Web Serial Flash & Serial Monitor)
+// =========================================================================
+function initHardwareTab() {
+  const supported = window.EspWebFlasher && window.EspWebFlasher.EspSerialClient.isSupported();
+  if (!supported) {
+    document.getElementById('webserial-unsupported').style.display = 'flex';
+    document.getElementById('btn-hw-connect').disabled = true;
+    document.getElementById('btn-hw-flash').disabled = true;
+    document.getElementById('btn-hw-monitor').disabled = true;
+  }
+
+  if (typeof CompressionStream === 'undefined') {
+    const cb = document.getElementById('hw-compress');
+    cb.checked = false;
+    cb.disabled = true;
+  }
+
+  if (window.EspWebFlasher) {
+    appState.hwClient = new window.EspWebFlasher.EspSerialClient({
+      onLog: (msg) => appendHwFlashLog(msg),
+      onProgress: (p) => updateHwProgress(p),
+      onSerialLine: (line) => appendHwSerialLine(line),
+      onStateChange: (st) => updateHwStateUi(st),
+    });
+  }
+}
+
+function appendHwFlashLog(msg) {
+  const el = document.getElementById('hw-flash-log');
+  const ts = new Date().toLocaleTimeString();
+  el.textContent += `[${ts}] ${msg}\n`;
+  el.scrollTop = el.scrollHeight;
+}
+
+function updateHwProgress(p) {
+  const box = document.getElementById('hw-progress-box');
+  const msgEl = document.getElementById('hw-progress-msg');
+  const pctEl = document.getElementById('hw-progress-pct');
+  const bar = document.getElementById('hw-progress-bar');
+
+  box.style.display = 'flex';
+  msgEl.textContent = p.message || p.phase || '';
+  const pct = Math.max(0, Math.min(100, p.percent || 0));
+  pctEl.textContent = `${pct}%`;
+  bar.style.width = `${pct}%`;
+  bar.className = 'progress-bar' + (p.phase === 'done' ? ' ok' : p.phase === 'error' ? ' err' : '');
+}
+
+function updateHwStateUi(st) {
+  const badge = document.getElementById('hw-port-badge');
+  const chipEl = document.getElementById('hw-chip-label');
+  const connBtn = document.getElementById('btn-hw-connect');
+  const discBtn = document.getElementById('btn-hw-disconnect');
+  const rstBtn = document.getElementById('btn-hw-reset');
+  const flashBtn = document.getElementById('btn-hw-flash');
+  const monBtn = document.getElementById('btn-hw-monitor');
+
+  if (!st.connected) {
+    badge.textContent = 'DISCONNECTED';
+    badge.className = 'badge';
+  } else if (st.mode === 'flashing') {
+    badge.textContent = 'FLASHING';
+    badge.className = 'badge busy';
+  } else if (st.mode === 'monitoring') {
+    badge.textContent = `MONITOR ${st.baud}`;
+    badge.className = 'badge live';
+  } else {
+    badge.textContent = 'CONNECTED';
+    badge.className = 'badge info';
+  }
+
+  chipEl.textContent = st.chip ? `Chip: ${st.chip}` : '';
+  connBtn.disabled = st.mode === 'flashing';
+  discBtn.disabled = !st.connected || st.mode === 'flashing';
+  rstBtn.disabled = !st.connected || st.mode === 'flashing';
+  flashBtn.disabled = st.mode === 'flashing';
+
+  if (st.mode === 'monitoring') {
+    monBtn.textContent = 'Stop Monitor';
+    monBtn.className = 'danger';
+  } else {
+    monBtn.textContent = 'Connect Monitor Only';
+    monBtn.className = 'ok';
+    monBtn.disabled = st.mode === 'flashing';
+  }
+}
+
+function setHwOffset(val) {
+  document.getElementById('hw-offset').value = val;
+}
+
+function updateHwFwSourceUi() {
+  const isServer = document.getElementById('hw-src-server').checked;
+  document.getElementById('hw-server-fw-wrap').style.display = isServer ? 'flex' : 'none';
+  document.getElementById('hw-local-fw-wrap').style.display = isServer ? 'none' : 'block';
+  updateHwFwInfo();
+}
+
+async function onHwLocalFileChange(input) {
+  const file = input.files && input.files[0];
+  appState.hwLocalFile = file || null;
+  appState.hwLocalBytes = file ? new Uint8Array(await file.arrayBuffer()) : null;
+  updateHwFwInfo();
+}
+
+function updateHwFwInfo() {
+  const isServer = document.getElementById('hw-src-server').checked;
+  const fmtBadge = document.getElementById('hw-fw-format');
+  const summary = document.getElementById('hw-fw-summary');
+
+  if (isServer) {
+    const id = document.getElementById('hw-server-fw-select').value;
+    const item = appState.uploads.find((u) => u.id === id);
+    if (!item) {
+      fmtBadge.textContent = 'No file';
+      fmtBadge.className = 'badge';
+      summary.textContent = 'Upload a firmware file in Configure & Launch or switch to Local Browser File.';
+      return;
+    }
+    const isHex = item.filename.toLowerCase().endsWith('.hex');
+    fmtBadge.textContent = isHex ? 'Intel HEX' : 'Binary';
+    fmtBadge.className = 'badge info';
+    summary.innerHTML = `<strong>${escHtml(item.filename)}</strong> • ${fmtBytes(item.size_bytes)}${isHex ? ' (addresses from HEX)' : ''}`;
+  } else {
+    if (!appState.hwLocalFile || !appState.hwLocalBytes) {
+      fmtBadge.textContent = 'No file';
+      fmtBadge.className = 'badge';
+      summary.textContent = 'Choose a local .bin or .hex file to flash directly from your browser.';
+      return;
+    }
+    const isHex = appState.hwLocalFile.name.toLowerCase().endsWith('.hex') ||
+      (window.EspWebFlasher && window.EspWebFlasher.isIntelHex(appState.hwLocalBytes));
+    fmtBadge.textContent = isHex ? 'Intel HEX' : 'Binary';
+    fmtBadge.className = 'badge info';
+    summary.innerHTML = `<strong>${escHtml(appState.hwLocalFile.name)}</strong> • ${fmtBytes(appState.hwLocalBytes.length)}${isHex ? ' (addresses from HEX)' : ''}`;
+  }
+}
+
+async function loadSelectedHwFirmwareBytes() {
+  const isServer = document.getElementById('hw-src-server').checked;
+  if (isServer) {
+    const id = document.getElementById('hw-server-fw-select').value;
+    if (!id) throw new Error('Select an uploaded firmware image first.');
+    appendHwFlashLog(`Downloading firmware ${id} from server...`);
+    const resp = await fetch(`/api/uploads/${encodeURIComponent(id)}`);
+    if (!resp.ok) throw new Error(`Failed to fetch uploaded firmware (${resp.status})`);
+    return new Uint8Array(await resp.arrayBuffer());
+  }
+  if (!appState.hwLocalBytes) {
+    throw new Error('Choose a local .bin or .hex firmware file first.');
+  }
+  return appState.hwLocalBytes;
+}
+
+async function hwConnectPort() {
+  if (!appState.hwClient) return;
+  try {
+    await appState.hwClient.requestPort();
+    toast('Serial port selected', 'ok');
+  } catch (err) {
+    if (err.name !== 'NotFoundError') {
+      appendHwFlashLog(`Connect error: ${err.message}`);
+      toast(err.message, 'err');
+    }
+  }
+}
+
+async function hwDisconnectPort() {
+  if (!appState.hwClient) return;
+  try {
+    await appState.hwClient.disconnect();
+    appendHwFlashLog('Disconnected serial port.');
+    toast('Disconnected', 'ok');
+  } catch (err) {
+    toast(`Disconnect error: ${err.message}`, 'err');
+  }
+}
+
+async function hwHardReset() {
+  if (!appState.hwClient) return;
+  try {
+    const monBaud = parseInt(document.getElementById('hw-monitor-baud').value, 10) || 115200;
+    await appState.hwClient.hardReset(monBaud);
+    toast('Hard reset sent', 'ok');
+  } catch (err) {
+    appendHwFlashLog(`Hard reset error: ${err.message}`);
+    toast(err.message, 'err');
+  }
+}
+
+async function hwFlashAndRun() {
+  if (!appState.hwClient) return;
+  try {
+    const fwBytes = await loadSelectedHwFirmwareBytes();
+
+    if (!appState.hwClient.port) {
+      await appState.hwClient.requestPort();
+    }
+
+    const offsetRaw = document.getElementById('hw-offset').value.trim();
+    const offset = parseInt(offsetRaw, offsetRaw.startsWith('0x') || offsetRaw.startsWith('0X') ? 16 : 10);
+    if (isNaN(offset) || offset < 0) {
+      throw new Error(`Invalid flash offset: ${offsetRaw}`);
+    }
+
+    const flashSize = document.getElementById('hw-flash-size').value;
+    const resetMode = document.getElementById('hw-reset-mode').value;
+    const flashBaud = parseInt(document.getElementById('hw-flash-baud').value, 10) || 460800;
+    const compress = document.getElementById('hw-compress').checked;
+    const monitorBaud = parseInt(document.getElementById('hw-monitor-baud').value, 10) || 115200;
+
+    await appState.hwClient.flash({
+      firmware: fwBytes,
+      offset,
+      flashSize,
+      resetMode,
+      flashBaud,
+      compress,
+      resetAfter: true,
+    });
+
+    toast('Flash succeeded! Starting Serial Monitor...', 'ok');
+    await appState.hwClient.startMonitor(monitorBaud);
+  } catch (err) {
+    if (err.name !== 'NotFoundError') {
+      appendHwFlashLog(`ERROR: ${err.message}`);
+      toast(`Flash failed: ${err.message}`, 'err');
+    }
+  }
+}
+
+async function hwToggleMonitor() {
+  if (!appState.hwClient) return;
+  try {
+    if (appState.hwClient.mode === 'monitoring') {
+      await appState.hwClient.stopMonitor();
+      return;
+    }
+    if (!appState.hwClient.port) {
+      await appState.hwClient.requestPort();
+    }
+    const monitorBaud = parseInt(document.getElementById('hw-monitor-baud').value, 10) || 115200;
+    await appState.hwClient.startMonitor(monitorBaud);
+  } catch (err) {
+    if (err.name !== 'NotFoundError') {
+      appendHwFlashLog(`Monitor error: ${err.message}`);
+      toast(err.message, 'err');
+    }
+  }
+}
+
+function appendHwSerialLine(line) {
+  const ts = new Date().toISOString().slice(11, 23);
+  appState.hwSerialLines.push(line);
+  appState.hwSerialEntries.push({ ts, text: line });
+
+  // Bound buffer to 5000 lines for smooth browser performance
+  if (appState.hwSerialLines.length > 5000) {
+    appState.hwSerialLines.splice(0, appState.hwSerialLines.length - 5000);
+    appState.hwSerialEntries.splice(0, appState.hwSerialEntries.length - 5000);
+  }
+  renderHwSerialTerminal();
+}
+
+function renderHwSerialTerminal() {
+  const out = document.getElementById('hw-serial-out');
+  const showTs = document.getElementById('hw-ts-toggle').checked;
+  document.getElementById('hw-serial-count').textContent = `(${appState.hwSerialLines.length} lines)`;
+  const slice = appState.hwSerialEntries.slice(-1500);
+  out.textContent = showTs
+    ? slice.map((e) => `[${e.ts}] ${e.text}`).join('\n')
+    : slice.map((e) => e.text).join('\n');
+  if (document.getElementById('hw-autoscroll').checked) {
+    out.scrollTop = out.scrollHeight;
+  }
+}
+
+document.getElementById('hw-ts-toggle').addEventListener('change', renderHwSerialTerminal);
+
+function hwClearSerial() {
+  appState.hwSerialLines = [];
+  appState.hwSerialEntries = [];
+  renderHwSerialTerminal();
+}
+
+function hwDownloadLog() {
+  const showTs = document.getElementById('hw-ts-toggle').checked;
+  const content = showTs
+    ? appState.hwSerialEntries.map((e) => `[${e.ts}] ${e.text}`).join('\n')
+    : appState.hwSerialLines.join('\n');
+  const blob = new Blob([content + '\n'], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `esp32-serial-${new Date().toISOString().replace(/[:.]/g, '-')}.log`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
+
+async function hwSendTx() {
+  if (!appState.hwClient || !appState.hwClient.isOpen) {
+    toast('Connect and open the serial port first', 'err');
+    return;
+  }
+  const input = document.getElementById('hw-tx-input');
+  const eolVal = document.getElementById('hw-tx-eol').value;
+  const eol = eolVal === '\\n' ? '\n' : eolVal === '\\r\\n' ? '\r\n' : '';
+  const text = input.value;
+  try {
+    await appState.hwClient.writeText(text + eol);
+    input.value = '';
+  } catch (err) {
+    toast(`TX failed: ${err.message}`, 'err');
+  }
+}
+
+async function hwAnalyzeCrash() {
+  const box = document.getElementById('hw-crash-result');
+  if (appState.hwSerialLines.length === 0) {
+    box.style.display = 'flex';
+    box.className = 'banner warn';
+    box.textContent = 'No serial output captured yet. Connect Serial Monitor first.';
+    return;
+  }
+
+  const elfId = document.getElementById('hw-crash-elf-select').value;
+  const btn = document.getElementById('btn-hw-analyze');
+  btn.disabled = true;
+  box.style.display = 'flex';
+  box.className = 'banner info';
+  box.textContent = 'Analyzing serial log for panics/backtraces...';
+
+  try {
+    const body = { uart_lines: appState.hwSerialLines };
+    if (elfId) body.elf_upload_id = elfId;
+    const res = await apiJson('/api/crash/analyze', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+
+    if (!res.crashed || !res.crash) {
+      box.className = 'banner ok';
+      box.innerHTML = '<strong>✓ No crash detected</strong><span>No ESP-IDF panic, Guru Meditation Error, or backtrace found in the captured serial output.</span>';
+      return;
+    }
+
+    const c = res.crash;
+    box.className = 'crash-panel';
+    box.innerHTML = `
+      <div class="row-between">
+        <div class="row">
+          <span class="badge err">HARDWARE CRASH</span>
+          <strong>${escHtml(c.reason || 'Crash detected')}</strong>
+          ${c.pc ? `<span class="badge mono">PC=${escHtml(c.pc)}</span>` : ''}
+          ${c.symbolized ? '<span class="badge live">SYMBOLIZED</span>' : '<span class="badge warn">UNSYMBOLIZED</span>'}
+        </div>
+      </div>
+      ${c.hint ? `<div class="kv" style="color:#f6d58e">Hint: ${escHtml(c.hint)}</div>` : ''}
+      <pre class="console">${escHtml(c.formatted || JSON.stringify(c, null, 2))}</pre>
+    `;
+  } catch (err) {
+    box.className = 'banner err';
+    box.textContent = `Analysis failed: ${err.message}`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+
+// =========================================================================
+// Shared File Helpers, Breadcrumbs & Preview/Edit Modal
+// =========================================================================
+function joinSdPath(base, name) {
+  const b = (base || '/').replace(/\/+$/, '');
+  const n = String(name || '').replace(/^\/+/, '');
+  return (b ? b : '') + '/' + n;
+}
+
+function parentSdPath(path, rootLimit = '/') {
+  const normRoot = (rootLimit || '/').replace(/\/+$/, '') || '/';
+  const norm = (path || '/').replace(/\/+$/, '') || '/';
+  if (norm === normRoot || norm === '/') return normRoot;
+  const idx = norm.lastIndexOf('/');
+  const up = idx <= 0 ? '/' : norm.slice(0, idx);
+  if (normRoot !== '/' && !up.startsWith(normRoot)) return normRoot;
+  return up;
+}
+
+function renderBreadcrumb(containerId, path, rootPath, onNavigate) {
+  const el = document.getElementById(containerId);
+  if (!el) return;
+  el.innerHTML = '';
+  const cleanRoot = (rootPath || '/').replace(/\/+$/, '') || '/';
+  const cleanPath = (path || '/').replace(/\/+$/, '') || '/';
+
+  const rootBtn = document.createElement('button');
+  rootBtn.textContent = cleanRoot;
+  rootBtn.onclick = () => onNavigate(cleanRoot);
+  el.appendChild(rootBtn);
+
+  let rel = cleanPath;
+  if (cleanRoot !== '/' && cleanPath.startsWith(cleanRoot)) {
+    rel = cleanPath.slice(cleanRoot.length);
+  }
+  const parts = rel.split('/').filter(Boolean);
+  let acc = cleanRoot === '/' ? '' : cleanRoot;
+  for (const part of parts) {
+    const sep = document.createElement('span');
+    sep.className = 'sep';
+    sep.textContent = '/';
+    el.appendChild(sep);
+
+    acc += '/' + part;
+    const target = acc;
+    const btn = document.createElement('button');
+    btn.textContent = part;
+    btn.onclick = () => onNavigate(target);
+    el.appendChild(btn);
+  }
+}
+
+function triggerBytesDownload(bytes, filename) {
+  const blob = new Blob([bytes], { type: 'application/octet-stream' });
+  const url = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename || 'download.bin';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
+
+function guessFileKind(name, bytes) {
+  const lower = String(name || '').toLowerCase();
+  if (/\.(png|jpe?g|gif|webp|bmp|svg|ico)$/.test(lower)) return 'image';
+  if (/\.(txt|json|toml|yaml|yml|ini|cfg|conf|csv|log|md|py|c|h|cpp|rs|js|ts|html|css|xml|sh)$/.test(lower)) return 'text';
+  // Heuristic: if small and mostly printable UTF-8 with no NUL bytes, treat as text
+  if (bytes && bytes.length <= 262144) {
+    let nulCount = 0;
+    const sampleLen = Math.min(bytes.length, 4096);
+    for (let i = 0; i < sampleLen; i++) {
+      if (bytes[i] === 0) nulCount++;
+    }
+    if (nulCount === 0) return 'text';
+  }
+  return 'binary';
+}
+
+function formatHexDump(bytes, maxBytes = 4096) {
+  const len = Math.min(bytes.length, maxBytes);
+  const lines = [];
+  for (let i = 0; i < len; i += 16) {
+    const hex = [];
+    let asc = '';
+    for (let j = 0; j < 16; j++) {
+      if (i + j < len) {
+        const b = bytes[i + j];
+        hex.push(b.toString(16).padStart(2, '0'));
+        asc += (b >= 32 && b <= 126) ? String.fromCharCode(b) : '.';
+      } else {
+        hex.push('  ');
+        asc += ' ';
+      }
+    }
+    lines.push(`${i.toString(16).padStart(6, '0')}  ${hex.slice(0, 8).join(' ')}  ${hex.slice(8).join(' ')}  |${asc}|`);
+  }
+  if (bytes.length > maxBytes) {
+    lines.push(`... (${bytes.length - maxBytes} more bytes truncated; click Download for full file)`);
+  }
+  return lines.join('\n');
+}
+
+function openFileModal({ title, filename, bytes, onSave }) {
+  closeFileModal();
+  const modal = document.getElementById('file-modal');
+  const body = document.getElementById('file-modal-body');
+  const saveBtn = document.getElementById('btn-file-modal-save');
+  const hint = document.getElementById('file-modal-hint');
+
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const kind = guessFileKind(filename, u8);
+  let blobUrl = null;
+  let textarea = null;
+
+  document.getElementById('file-modal-title').textContent = title || filename;
+  document.getElementById('file-modal-meta').textContent = `${kind.toUpperCase()} • ${fmtBytes(u8.length)}`;
+  body.innerHTML = '';
+
+  if (kind === 'image') {
+    const mime = filename.toLowerCase().endsWith('.svg') ? 'image/svg+xml'
+      : filename.toLowerCase().endsWith('.png') ? 'image/png'
+      : filename.toLowerCase().endsWith('.gif') ? 'image/gif'
+      : filename.toLowerCase().endsWith('.webp') ? 'image/webp'
+      : filename.toLowerCase().endsWith('.bmp') ? 'image/bmp'
+      : 'image/jpeg';
+    blobUrl = URL.createObjectURL(new Blob([u8], { type: mime }));
+    const img = document.createElement('img');
+    img.className = 'modal-img-preview';
+    img.src = blobUrl;
+    img.alt = filename;
+    body.appendChild(img);
+    saveBtn.style.display = 'none';
+    hint.textContent = 'Image preview';
+  } else if (kind === 'text') {
+    textarea = document.createElement('textarea');
+    textarea.className = 'code';
+    textarea.rows = 18;
+    textarea.spellcheck = false;
+    textarea.value = new TextDecoder('utf-8', { fatal: false }).decode(u8);
+    if (!onSave) textarea.readOnly = true;
+    body.appendChild(textarea);
+    saveBtn.style.display = onSave ? 'inline-block' : 'none';
+    hint.textContent = onSave ? 'Editable text preview — edit and click Save Changes.' : 'Read-only text preview';
+  } else {
+    const pre = document.createElement('pre');
+    pre.className = 'console';
+    pre.style.maxHeight = '55vh';
+    pre.textContent = formatHexDump(u8);
+    body.appendChild(pre);
+    saveBtn.style.display = 'none';
+    hint.textContent = 'Binary hex dump (first 4 KB)';
+  }
+
+  appState.modalCtx = { filename, bytes: u8, blobUrl, textarea, onSave };
+  modal.classList.add('open');
+}
+
+function closeFileModal() {
+  const modal = document.getElementById('file-modal');
+  modal.classList.remove('open');
+  if (appState.modalCtx && appState.modalCtx.blobUrl) {
+    URL.revokeObjectURL(appState.modalCtx.blobUrl);
+  }
+  appState.modalCtx = null;
+}
+
+function modalDownloadCurrent() {
+  if (!appState.modalCtx) return;
+  const bytes = appState.modalCtx.textarea
+    ? new TextEncoder().encode(appState.modalCtx.textarea.value)
+    : appState.modalCtx.bytes;
+  triggerBytesDownload(bytes, appState.modalCtx.filename);
+}
+
+async function modalSaveCurrent() {
+  const ctx = appState.modalCtx;
+  if (!ctx || !ctx.onSave || !ctx.textarea) return;
+  const btn = document.getElementById('btn-file-modal-save');
+  btn.disabled = true;
+  try {
+    const newBytes = new TextEncoder().encode(ctx.textarea.value);
+    await ctx.onSave(newBytes);
+    ctx.bytes = newBytes;
+    toast(`Saved ${ctx.filename}`, 'ok');
+    closeFileModal();
+  } catch (err) {
+    toast(`Save failed: ${err.message}`, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// ---- Recursive Local Directory Walker (File System Access API) ----
+async function walkLocalDirectory(dirHandle, prefix = '') {
+  const dirs = [];
+  const files = [];
+  for await (const [name, handle] of dirHandle.entries()) {
+    if (name === '.DS_Store' || name === 'Thumbs.db') continue;
+    const relPath = prefix ? `${prefix}/${name}` : `/${name}`;
+    if (handle.kind === 'directory') {
+      dirs.push(relPath);
+      const sub = await walkLocalDirectory(handle, relPath);
+      dirs.push(...sub.dirs);
+      files.push(...sub.files);
+    } else if (handle.kind === 'file') {
+      const file = await handle.getFile();
+      files.push({
+        path: relPath,
+        name,
+        file,
+        size: file.size,
+        lastModified: file.lastModified,
+      });
+    }
+  }
+  return { dirs, files };
+}
+
+async function writeLocalFileAtPath(rootHandle, sdPath, bytes) {
+  const parts = String(sdPath || '').split('/').filter(Boolean);
+  if (parts.length === 0) return;
+  let dir = rootHandle;
+  for (let i = 0; i < parts.length - 1; i++) {
+    dir = await dir.getDirectoryHandle(parts[i], { create: true });
+  }
+  const fh = await dir.getFileHandle(parts[parts.length - 1], { create: true });
+  const writable = await fh.createWritable();
+  try {
+    await writable.write(bytes);
+  } finally {
+    await writable.close();
+  }
+}
+
+function updateLinkedFolderBadges() {
+  const name = appState.emuLocalDirName;
+  const emuBadge = document.getElementById('emu-sync-folder-badge');
+  const cfgBadge = document.getElementById('cfg-sd-folder-badge');
+  const pushBtn = document.getElementById('btn-emu-push-folder');
+  const pullBtn = document.getElementById('btn-emu-pull-folder');
+
+  if (emuBadge) {
+    emuBadge.textContent = name ? `Linked: ${name}` : 'No folder linked';
+    emuBadge.className = name ? 'badge mono live' : 'badge mono';
+  }
+  if (cfgBadge && name) {
+    cfgBadge.textContent = `Folder: ${name}`;
+    cfgBadge.className = 'badge mono live';
+  }
+  const canSync = !!appState.emuLocalDirHandle && !!appState.activeSessionId;
+  if (pushBtn) pushBtn.disabled = !canSync;
+  if (pullBtn) pullBtn.disabled = !canSync;
+}
+
+function refreshSdUploadDropdowns() {
+  const sds = appState.uploads.filter((u) => u.kind === 'sd');
+  const sel = document.getElementById('emu-sd-attach-select');
+  if (!sel) return;
+  const prev = sel.value;
+  sel.innerHTML = '<option value="">-- Uploaded SD image --</option>';
+  for (const s of sds) {
+    const opt = document.createElement('option');
+    opt.value = s.id;
+    opt.textContent = `${s.filename} (${fmtBytes(s.size_bytes)})`;
+    sel.appendChild(opt);
+  }
+  if (prev && sds.some((s) => s.id === prev)) sel.value = prev;
+  else if (sds.length === 1) sel.value = sds[0].id;
+}
+
+// =========================================================================
+// TAB 2: Virtual SD Card (Local Folder -> FAT32 Image + Pre-Launch Browser)
+// =========================================================================
+async function cfgCreateEmptySd() {
+  const status = document.getElementById('cfg-sd-status');
+  status.textContent = 'Creating empty 64MB FAT32 SD image...';
+  try {
+    const img = await apiJson('/api/sd/images', {
+      method: 'POST',
+      body: JSON.stringify({ name: 'sdcard-64mb.img', size_mb: 64 }),
+    });
+    await loadUploads();
+    selectArtifact('sd', img.id);
+    status.textContent = `Created & selected ${img.filename} (${fmtBytes(img.size_bytes)}).`;
+    toast(`Created empty FAT32 SD: ${img.filename}`, 'ok');
+  } catch (err) {
+    status.textContent = `Failed to create SD image: ${err.message}`;
+    toast(`Create SD failed: ${err.message}`, 'err');
+  }
+}
+
+async function cfgUseLocalFolderAsSd() {
+  if (typeof window.showDirectoryPicker !== 'function') {
+    toast('File System Access API (showDirectoryPicker) is not supported in this browser.', 'err');
+    return;
+  }
+  const status = document.getElementById('cfg-sd-status');
+  const progWrap = document.getElementById('cfg-sd-progress-wrap');
+  const progBar = document.getElementById('cfg-sd-progress-bar');
+
+  try {
+    const dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
+    status.textContent = `Scanning local folder "${dirHandle.name}"...`;
+    const { dirs, files } = await walkLocalDirectory(dirHandle);
+
+    // Remember handle & initial metadata map for Tab 1 live Push/Pull/Auto-Sync!
+    appState.emuLocalDirHandle = dirHandle;
+    appState.emuLocalDirName = dirHandle.name;
+    appState.emuAutoSyncMap = new Map(files.map((f) => [f.path, { size: f.size, lastModified: f.lastModified }]));
+    updateLinkedFolderBadges();
+
+    const totalBytes = files.reduce((acc, f) => acc + f.size, 0);
+    const sizeMb = Math.max(64, Math.ceil((totalBytes / (1024 * 1024)) * 1.4 / 16) * 16);
+    const imgName = `${dirHandle.name.replace(/[^a-zA-Z0-9._-]/g, '_') || 'sdcard'}.img`;
+
+    progWrap.style.display = 'block';
+    progBar.style.width = '5%';
+    status.textContent = `Creating ${sizeMb}MB FAT32 image (${imgName}) for ${files.length} file(s)...`;
+
+    const img = await apiJson('/api/sd/images', {
+      method: 'POST',
+      body: JSON.stringify({ name: imgName, size_mb: sizeMb }),
+    });
+
+    // Create directories first
+    for (const d of dirs) {
+      await apiJson(`/api/sd/images/${encodeURIComponent(img.id)}/mkdir`, {
+        method: 'POST',
+        body: JSON.stringify({ path: d }),
+      });
+    }
+
+    // Upload all files
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      const pct = Math.round(10 + ((i + 1) / Math.max(1, files.length)) * 90);
+      progBar.style.width = `${pct}%`;
+      status.textContent = `Packing ${i + 1}/${files.length}: ${f.path}`;
+      const buf = await f.file.arrayBuffer();
+      const res = await fetch(`/api/sd/images/${encodeURIComponent(img.id)}/file?path=${encodeURIComponent(f.path)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: buf,
+      });
+      if (!res.ok) throw new Error(`Failed uploading ${f.path} (${res.status})`);
+    }
+
+    progBar.style.width = '100%';
+    await loadUploads();
+    selectArtifact('sd', img.id);
+    status.textContent = `Packed "${dirHandle.name}" (${files.length} files, ${fmtBytes(totalBytes)}) into ${img.filename}. Folder stays linked for live Push/Pull/Auto-Sync after Launch!`;
+    toast(`Virtual SD ready from "${dirHandle.name}" (${files.length} files)`, 'ok');
+    setTimeout(() => { progWrap.style.display = 'none'; }, 1500);
+  } catch (err) {
+    progWrap.style.display = 'none';
+    if (err.name !== 'AbortError') {
+      status.textContent = `Error: ${err.message}`;
+      toast(`Local folder SD failed: ${err.message}`, 'err');
+    }
+  }
+}
+
+function toggleCfgSdBrowser() {
+  if (!appState.selectedArtifacts.sd) return;
+  appState.cfgSdBrowserOpen = !appState.cfgSdBrowserOpen;
+  const box = document.getElementById('cfg-sd-browser');
+  box.style.display = appState.cfgSdBrowserOpen ? 'flex' : 'none';
+  if (appState.cfgSdBrowserOpen) {
+    appState.cfgSdPath = '/';
+    cfgSdRefresh();
+  }
+}
+
+function cfgSdGoUp() {
+  appState.cfgSdPath = parentSdPath(appState.cfgSdPath, '/');
+  cfgSdRefresh();
+}
+
+async function cfgSdRefresh() {
+  const sd = appState.selectedArtifacts.sd;
+  const tbody = document.getElementById('cfg-sd-tbody');
+  if (!sd) {
+    tbody.innerHTML = '<tr><td colspan="3" class="muted">No SD image selected.</td></tr>';
+    return;
+  }
+  renderBreadcrumb('cfg-sd-breadcrumb', appState.cfgSdPath, '/', (p) => {
+    appState.cfgSdPath = p;
+    cfgSdRefresh();
+  });
+  try {
+    const data = await apiJson(`/api/sd/images/${encodeURIComponent(sd.id)}/files?path=${encodeURIComponent(appState.cfgSdPath)}&recursive=false`);
+    const entries = Array.isArray(data.entries) ? data.entries : [];
+    entries.sort((a, b) => (b.is_dir - a.is_dir) || a.name.localeCompare(b.name));
+    if (entries.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="3" class="muted">Directory is empty.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = '';
+    for (const e of entries) {
+      const tr = document.createElement('tr');
+      const fullPath = e.path || joinSdPath(appState.cfgSdPath, e.name);
+      const tdName = document.createElement('td');
+      const nameBtn = document.createElement('button');
+      nameBtn.className = 'fm-name-btn' + (e.is_dir ? ' is-dir' : '');
+      nameBtn.textContent = (e.is_dir ? '📁 ' : '📄 ') + e.name;
+      nameBtn.onclick = () => {
+        if (e.is_dir) { appState.cfgSdPath = fullPath; cfgSdRefresh(); }
+        else cfgSdPreviewFile(fullPath, e.name);
+      };
+      tdName.appendChild(nameBtn);
+
+      const tdSize = document.createElement('td');
+      tdSize.className = 'mono muted';
+      tdSize.textContent = e.is_dir ? '<DIR>' : fmtBytes(e.size);
+
+      const tdAct = document.createElement('td');
+      tdAct.style.textAlign = 'right';
+      tdAct.style.whiteSpace = 'nowrap';
+      if (!e.is_dir) {
+        const bPrev = document.createElement('button');
+        bPrev.className = 'sm'; bPrev.textContent = 'Preview';
+        bPrev.onclick = () => cfgSdPreviewFile(fullPath, e.name);
+        const bDl = document.createElement('button');
+        bDl.className = 'sm'; bDl.textContent = 'DL'; bDl.style.marginLeft = '4px';
+        bDl.onclick = () => cfgSdDownloadFile(fullPath, e.name);
+        tdAct.append(bPrev, bDl);
+      }
+      const bDel = document.createElement('button');
+      bDel.className = 'sm danger'; bDel.textContent = 'Del'; bDel.style.marginLeft = '4px';
+      bDel.onclick = () => cfgSdDelete(fullPath, e.name);
+      tdAct.appendChild(bDel);
+
+      tr.append(tdName, tdSize, tdAct);
+      tbody.appendChild(tr);
+    }
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="3" style="color:var(--err)">${escHtml(err.message)}</td></tr>`;
+  }
+}
+
+async function cfgSdPreviewFile(fullPath, name) {
+  const sd = appState.selectedArtifacts.sd;
+  if (!sd) return;
+  try {
+    const resp = await fetch(`/api/sd/images/${encodeURIComponent(sd.id)}/file?path=${encodeURIComponent(fullPath)}`);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const bytes = new Uint8Array(await resp.arrayBuffer());
+    openFileModal({
+      title: `SD Image: ${fullPath}`,
+      filename: name,
+      bytes,
+      onSave: async (newBytes) => {
+        const r = await fetch(`/api/sd/images/${encodeURIComponent(sd.id)}/file?path=${encodeURIComponent(fullPath)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: newBytes,
+        });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        await cfgSdRefresh();
+      },
+    });
+  } catch (err) {
+    toast(`Preview failed: ${err.message}`, 'err');
+  }
+}
+
+async function cfgSdDownloadFile(fullPath, name) {
+  const sd = appState.selectedArtifacts.sd;
+  if (!sd) return;
+  try {
+    const resp = await fetch(`/api/sd/images/${encodeURIComponent(sd.id)}/file?path=${encodeURIComponent(fullPath)}`);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    triggerBytesDownload(new Uint8Array(await resp.arrayBuffer()), name);
+  } catch (err) {
+    toast(`Download failed: ${err.message}`, 'err');
+  }
+}
+
+async function cfgSdNewFolder() {
+  const sd = appState.selectedArtifacts.sd;
+  if (!sd) return;
+  const name = prompt('New folder name:');
+  if (!name || !name.trim()) return;
+  try {
+    await apiJson(`/api/sd/images/${encodeURIComponent(sd.id)}/mkdir`, {
+      method: 'POST',
+      body: JSON.stringify({ path: joinSdPath(appState.cfgSdPath, name.trim()) }),
+    });
+    await cfgSdRefresh();
+  } catch (err) {
+    toast(`mkdir failed: ${err.message}`, 'err');
+  }
+}
+
+async function cfgSdUploadFiles(input) {
+  const sd = appState.selectedArtifacts.sd;
+  const files = Array.from(input.files || []);
+  input.value = '';
+  if (!sd || files.length === 0) return;
+  try {
+    for (const file of files) {
+      const target = joinSdPath(appState.cfgSdPath, file.name);
+      const res = await fetch(`/api/sd/images/${encodeURIComponent(sd.id)}/file?path=${encodeURIComponent(target)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: await file.arrayBuffer(),
+      });
+      if (!res.ok) throw new Error(`Upload ${file.name} failed (${res.status})`);
+    }
+    toast(`Uploaded ${files.length} file(s) to SD image`, 'ok');
+    await cfgSdRefresh();
+  } catch (err) {
+    toast(err.message, 'err');
+  }
+}
+
+async function cfgSdDelete(fullPath, name) {
+  const sd = appState.selectedArtifacts.sd;
+  if (!sd || !confirm(`Delete "${name}" from SD image?`)) return;
+  try {
+    await apiJson(`/api/sd/images/${encodeURIComponent(sd.id)}/file?path=${encodeURIComponent(fullPath)}`, { method: 'DELETE' });
+    await cfgSdRefresh();
+  } catch (err) {
+    toast(`Delete failed: ${err.message}`, 'err');
+  }
+}
+
+// =========================================================================
+// TAB 1: Emulator SD Card File Manager + Local Folder Push/Pull/Auto-Sync
+// =========================================================================
+function resetEmuSdUi() {
+  stopEmuAutoSync();
+  appState.emuSdAttached = false;
+  appState.emuSdImageName = null;
+  appState.emuSdPath = '/';
+  const badge = document.getElementById('emu-sd-status-badge');
+  if (badge) {
+    badge.textContent = 'NO SD ATTACHED';
+    badge.className = 'badge warn';
+  }
+  const tbody = document.getElementById('emu-sd-tbody');
+  if (tbody) tbody.innerHTML = '<tr><td colspan="3" class="muted">No active session.</td></tr>';
+  updateLinkedFolderBadges();
+}
+
+async function emuSdCreateAndAttach() {
+  const id = appState.activeSessionId;
+  if (!id) return;
+  try {
+    const res = await apiJson(`/api/sessions/${encodeURIComponent(id)}/sd/attach`, {
+      method: 'POST',
+      body: JSON.stringify({ create_size_mb: 64 }),
+    });
+    toast(`Created & attached virtual SD (${res.sd_image || '64MB FAT32'})`, 'ok');
+    await loadUploads();
+    appState.emuSdPath = '/';
+    await emuSdRefresh();
+  } catch (err) {
+    toast(`Attach failed: ${err.message}`, 'err');
+  }
+}
+
+async function emuSdAttachSelected() {
+  const id = appState.activeSessionId;
+  const upload_id = document.getElementById('emu-sd-attach-select').value;
+  if (!id || !upload_id) {
+    toast('Select an uploaded SD image first', 'err');
+    return;
+  }
+  try {
+    const res = await apiJson(`/api/sessions/${encodeURIComponent(id)}/sd/attach`, {
+      method: 'POST',
+      body: JSON.stringify({ upload_id }),
+    });
+    toast(`Attached SD image: ${res.sd_image || upload_id}`, 'ok');
+    appState.emuSdPath = '/';
+    await emuSdRefresh();
+  } catch (err) {
+    toast(`Attach failed: ${err.message}`, 'err');
+  }
+}
+
+function emuSdGoUp() {
+  appState.emuSdPath = parentSdPath(appState.emuSdPath, '/');
+  emuSdRefresh();
+}
+
+async function emuSdRefresh() {
+  const id = appState.activeSessionId;
+  const tbody = document.getElementById('emu-sd-tbody');
+  const badge = document.getElementById('emu-sd-status-badge');
+  updateLinkedFolderBadges();
+  if (!id) return;
+
+  renderBreadcrumb('emu-sd-breadcrumb', appState.emuSdPath, '/', (p) => {
+    appState.emuSdPath = p;
+    emuSdRefresh();
+  });
+
+  try {
+    const data = await apiJson(`/api/sessions/${encodeURIComponent(id)}/sd/files?path=${encodeURIComponent(appState.emuSdPath)}&recursive=false`);
+    appState.emuSdAttached = !!data.attached;
+    appState.emuSdImageName = data.sd_image || null;
+
+    if (!data.attached) {
+      badge.textContent = 'NO SD ATTACHED';
+      badge.className = 'badge warn';
+      tbody.innerHTML = '<tr><td colspan="3" class="muted">No SD card attached. Click <strong>Create &amp; Attach Virtual SD</strong> or push a local folder to auto-create one.</td></tr>';
+      return;
+    }
+
+    const shortName = String(data.sd_image || 'sdcard.img').split('/').pop();
+    badge.textContent = `ATTACHED: ${shortName}`;
+    badge.className = 'badge live';
+
+    const entries = Array.isArray(data.entries) ? data.entries : [];
+    entries.sort((a, b) => (b.is_dir - a.is_dir) || a.name.localeCompare(b.name));
+    if (entries.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="3" class="muted">Directory is empty.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = '';
+    for (const e of entries) {
+      const tr = document.createElement('tr');
+      const fullPath = e.path || joinSdPath(appState.emuSdPath, e.name);
+
+      const tdName = document.createElement('td');
+      const nameBtn = document.createElement('button');
+      nameBtn.className = 'fm-name-btn' + (e.is_dir ? ' is-dir' : '');
+      nameBtn.textContent = (e.is_dir ? '📁 ' : '📄 ') + e.name;
+      nameBtn.onclick = () => {
+        if (e.is_dir) { appState.emuSdPath = fullPath; emuSdRefresh(); }
+        else emuSdPreviewFile(fullPath, e.name);
+      };
+      tdName.appendChild(nameBtn);
+
+      const tdSize = document.createElement('td');
+      tdSize.className = 'mono muted';
+      tdSize.textContent = e.is_dir ? '<DIR>' : fmtBytes(e.size);
+
+      const tdAct = document.createElement('td');
+      tdAct.style.textAlign = 'right';
+      tdAct.style.whiteSpace = 'nowrap';
+      if (!e.is_dir) {
+        const bPrev = document.createElement('button');
+        bPrev.className = 'sm'; bPrev.textContent = 'Preview / Edit';
+        bPrev.onclick = () => emuSdPreviewFile(fullPath, e.name);
+        const bDl = document.createElement('button');
+        bDl.className = 'sm'; bDl.textContent = 'Download'; bDl.style.marginLeft = '4px';
+        bDl.onclick = () => emuSdDownloadFile(fullPath, e.name);
+        tdAct.append(bPrev, bDl);
+      }
+      const bDel = document.createElement('button');
+      bDel.className = 'sm danger'; bDel.textContent = 'Delete'; bDel.style.marginLeft = '4px';
+      bDel.onclick = () => emuSdDelete(fullPath, e.name);
+      tdAct.appendChild(bDel);
+
+      tr.append(tdName, tdSize, tdAct);
+      tbody.appendChild(tr);
+    }
+  } catch (err) {
+    badge.textContent = 'SD ERROR';
+    badge.className = 'badge err';
+    tbody.innerHTML = `<tr><td colspan="3" style="color:var(--err)">${escHtml(err.message)}</td></tr>`;
+  }
+}
+
+async function emuSdPreviewFile(fullPath, name) {
+  const id = appState.activeSessionId;
+  if (!id) return;
+  try {
+    const resp = await fetch(`/api/sessions/${encodeURIComponent(id)}/sd/file?path=${encodeURIComponent(fullPath)}`);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const bytes = new Uint8Array(await resp.arrayBuffer());
+    const remount = document.getElementById('emu-sd-remount-cb').checked;
+    openFileModal({
+      title: `Emulator SD: ${fullPath}`,
+      filename: name,
+      bytes,
+      onSave: async (newBytes) => {
+        const r = await fetch(`/api/sessions/${encodeURIComponent(id)}/sd/file?path=${encodeURIComponent(fullPath)}&remount=${remount}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: newBytes,
+        });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        await emuSdRefresh();
+      },
+    });
+  } catch (err) {
+    toast(`Preview failed: ${err.message}`, 'err');
+  }
+}
+
+async function emuSdDownloadFile(fullPath, name) {
+  const id = appState.activeSessionId;
+  if (!id) return;
+  try {
+    const resp = await fetch(`/api/sessions/${encodeURIComponent(id)}/sd/file?path=${encodeURIComponent(fullPath)}`);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    triggerBytesDownload(new Uint8Array(await resp.arrayBuffer()), name);
+  } catch (err) {
+    toast(`Download failed: ${err.message}`, 'err');
+  }
+}
+
+async function emuSdNewFolder() {
+  const id = appState.activeSessionId;
+  if (!id) return;
+  const name = prompt('New folder name on Emulator SD:');
+  if (!name || !name.trim()) return;
+  const remount = document.getElementById('emu-sd-remount-cb').checked;
+  try {
+    await apiJson(`/api/sessions/${encodeURIComponent(id)}/sd/mkdir`, {
+      method: 'POST',
+      body: JSON.stringify({ path: joinSdPath(appState.emuSdPath, name.trim()), remount }),
+    });
+    await emuSdRefresh();
+  } catch (err) {
+    toast(`New folder failed: ${err.message}`, 'err');
+  }
+}
+
+async function emuSdUploadFiles(input) {
+  const id = appState.activeSessionId;
+  const files = Array.from(input.files || []);
+  input.value = '';
+  if (!id || files.length === 0) return;
+  const autoRemount = document.getElementById('emu-sd-remount-cb').checked;
+  try {
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      const target = joinSdPath(appState.emuSdPath, file.name);
+      const isLast = (i === files.length - 1);
+      const res = await fetch(`/api/sessions/${encodeURIComponent(id)}/sd/file?path=${encodeURIComponent(target)}&remount=${autoRemount && isLast}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: await file.arrayBuffer(),
+      });
+      if (!res.ok) throw new Error(`Upload ${file.name} failed (${res.status})`);
+    }
+    toast(`Uploaded ${files.length} file(s) to Emulator SD`, 'ok');
+    await emuSdRefresh();
+  } catch (err) {
+    toast(err.message, 'err');
+  }
+}
+
+async function emuSdDelete(fullPath, name) {
+  const id = appState.activeSessionId;
+  if (!id || !confirm(`Delete "${name}" from Emulator SD?`)) return;
+  const remount = document.getElementById('emu-sd-remount-cb').checked;
+  try {
+    await apiJson(`/api/sessions/${encodeURIComponent(id)}/sd/file?path=${encodeURIComponent(fullPath)}&remount=${remount}`, {
+      method: 'DELETE',
+    });
+    await emuSdRefresh();
+  } catch (err) {
+    toast(`Delete failed: ${err.message}`, 'err');
+  }
+}
+
+// ---- Local Folder Sync (Push / Pull / Auto-Sync 2s) ----
+async function emuLinkLocalFolder() {
+  if (typeof window.showDirectoryPicker !== 'function') {
+    toast('File System Access API is not available in this browser.', 'err');
+    return;
+  }
+  try {
+    const dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
+    appState.emuLocalDirHandle = dirHandle;
+    appState.emuLocalDirName = dirHandle.name;
+    const { files } = await walkLocalDirectory(dirHandle);
+    appState.emuAutoSyncMap = new Map(files.map((f) => [f.path, { size: f.size, lastModified: f.lastModified }]));
+    updateLinkedFolderBadges();
+    document.getElementById('emu-sync-status').textContent = `Linked "${dirHandle.name}" (${files.length} files)`;
+    toast(`Linked local folder "${dirHandle.name}"`, 'ok');
+  } catch (err) {
+    if (err.name !== 'AbortError') toast(`Link failed: ${err.message}`, 'err');
+  }
+}
+
+async function emuPushFolderToSd(onlyFiles = null, silent = false) {
+  const id = appState.activeSessionId;
+  const handle = appState.emuLocalDirHandle;
+  if (!id || !handle) return;
+
+  const statusEl = document.getElementById('emu-sync-status');
+  const progWrap = document.getElementById('emu-sync-progress-wrap');
+  const progBar = document.getElementById('emu-sync-progress-bar');
+
+  try {
+    let dirs = [];
+    let files = onlyFiles;
+    if (!files) {
+      const walked = await walkLocalDirectory(handle);
+      dirs = walked.dirs;
+      files = walked.files;
+      appState.emuAutoSyncMap = new Map(files.map((f) => [f.path, { size: f.size, lastModified: f.lastModified }]));
+    } else {
+      // Ensure parent directories exist for incremental file pushes
+      const dirSet = new Set();
+      for (const f of files) {
+        const parts = f.path.split('/').filter(Boolean);
+        let acc = '';
+        for (let i = 0; i < parts.length - 1; i++) {
+          acc += '/' + parts[i];
+          dirSet.add(acc);
+        }
+      }
+      dirs = Array.from(dirSet).sort();
+    }
+
+    if (!silent) {
+      progWrap.style.display = 'block';
+      progBar.style.width = '5%';
+      statusEl.textContent = `Pushing ${files.length} file(s) to Emulator SD...`;
+    }
+
+    for (const d of dirs) {
+      await apiJson(`/api/sessions/${encodeURIComponent(id)}/sd/mkdir`, {
+        method: 'POST',
+        body: JSON.stringify({ path: d, remount: false }),
+      }).catch(() => {});
+    }
+
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      const isLast = (i === files.length - 1);
+      if (!silent) {
+        progBar.style.width = `${Math.round(10 + ((i + 1) / Math.max(1, files.length)) * 90)}%`;
+        statusEl.textContent = `Pushing ${i + 1}/${files.length}: ${f.path}`;
+      }
+      const res = await fetch(`/api/sessions/${encodeURIComponent(id)}/sd/file?path=${encodeURIComponent(f.path)}&remount=${isLast}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: await f.file.arrayBuffer(),
+      });
+      if (!res.ok) throw new Error(`Push failed for ${f.path} (${res.status})`);
+    }
+
+    if (files.length === 0) {
+      // Ensure SD is attached/remounted even if folder only had empty subdirectories
+      await apiJson(`/api/sessions/${encodeURIComponent(id)}/sd/attach`, {
+        method: 'POST',
+        body: JSON.stringify({ create_size_mb: 64 }),
+      });
+    }
+
+    statusEl.textContent = `Pushed ${files.length} file(s) at ${new Date().toLocaleTimeString()}`;
+    if (!silent) toast(`Pushed ${files.length} file(s) to Emulator SD`, 'ok');
+    await emuSdRefresh();
+  } catch (err) {
+    statusEl.textContent = `Push error: ${err.message}`;
+    if (!silent) toast(`Push failed: ${err.message}`, 'err');
+  } finally {
+    setTimeout(() => { progWrap.style.display = 'none'; }, 1000);
+  }
+}
+
+async function emuPullSdToFolder() {
+  const id = appState.activeSessionId;
+  const handle = appState.emuLocalDirHandle;
+  if (!id || !handle) return;
+
+  const statusEl = document.getElementById('emu-sync-status');
+  const progWrap = document.getElementById('emu-sync-progress-wrap');
+  const progBar = document.getElementById('emu-sync-progress-bar');
+
+  try {
+    progWrap.style.display = 'block';
+    progBar.style.width = '5%';
+    statusEl.textContent = 'Listing all files on Emulator SD...';
+
+    const data = await apiJson(`/api/sessions/${encodeURIComponent(id)}/sd/files?path=/&recursive=true`);
+    if (!data.attached) throw new Error('No SD card attached to this session.');
+
+    const entries = Array.isArray(data.entries) ? data.entries : [];
+    const dirs = entries.filter((e) => e.is_dir);
+    const files = entries.filter((e) => !e.is_dir);
+
+    for (const d of dirs) {
+      const parts = String(d.path || '').split('/').filter(Boolean);
+      let cur = handle;
+      for (const p of parts) cur = await cur.getDirectoryHandle(p, { create: true });
+    }
+
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      progBar.style.width = `${Math.round(10 + ((i + 1) / Math.max(1, files.length)) * 90)}%`;
+      statusEl.textContent = `Pulling ${i + 1}/${files.length}: ${f.path}`;
+      const resp = await fetch(`/api/sessions/${encodeURIComponent(id)}/sd/file?path=${encodeURIComponent(f.path)}`);
+      if (!resp.ok) throw new Error(`Failed reading ${f.path} (${resp.status})`);
+      const bytes = new Uint8Array(await resp.arrayBuffer());
+      await writeLocalFileAtPath(handle, f.path, bytes);
+    }
+
+    // Refresh auto-sync baseline so pulled files aren't immediately re-pushed
+    const walked = await walkLocalDirectory(handle);
+    appState.emuAutoSyncMap = new Map(walked.files.map((f) => [f.path, { size: f.size, lastModified: f.lastModified }]));
+
+    statusEl.textContent = `Pulled ${files.length} file(s) to "${handle.name}" at ${new Date().toLocaleTimeString()}`;
+    toast(`Pulled ${files.length} file(s) into "${handle.name}"`, 'ok');
+  } catch (err) {
+    statusEl.textContent = `Pull error: ${err.message}`;
+    toast(`Pull failed: ${err.message}`, 'err');
+  } finally {
+    setTimeout(() => { progWrap.style.display = 'none'; }, 1000);
+  }
+}
+
+function toggleEmuAutoSync(enabled) {
+  if (!enabled) {
+    stopEmuAutoSync();
+    return;
+  }
+  if (!appState.emuLocalDirHandle) {
+    document.getElementById('emu-autosync-cb').checked = false;
+    toast('Link a local folder first before enabling Auto-Sync.', 'err');
+    return;
+  }
+  stopEmuAutoSync(false);
+  document.getElementById('emu-sync-status').textContent = 'Auto-Sync active (polling every 2s)...';
+  appState.emuAutoSyncTimer = setInterval(runEmuAutoSyncTick, 2000);
+}
+
+function stopEmuAutoSync(uncheck = true) {
+  if (appState.emuAutoSyncTimer) {
+    clearInterval(appState.emuAutoSyncTimer);
+    appState.emuAutoSyncTimer = null;
+  }
+  if (uncheck) {
+    const cb = document.getElementById('emu-autosync-cb');
+    if (cb) cb.checked = false;
+  }
+}
+
+async function runEmuAutoSyncTick() {
+  if (appState.emuAutoSyncBusy || !appState.activeSessionId || !appState.emuLocalDirHandle) return;
+  appState.emuAutoSyncBusy = true;
+  try {
+    const { files } = await walkLocalDirectory(appState.emuLocalDirHandle);
+    const changed = [];
+    const nextMap = new Map();
+    for (const f of files) {
+      nextMap.set(f.path, { size: f.size, lastModified: f.lastModified });
+      const prev = appState.emuAutoSyncMap.get(f.path);
+      if (!prev || prev.size !== f.size || prev.lastModified !== f.lastModified) {
+        changed.push(f);
+      }
+    }
+    appState.emuAutoSyncMap = nextMap;
+    if (changed.length > 0) {
+      await emuPushFolderToSd(changed, true);
+      toast(`Auto-Synced ${changed.length} changed file(s) to Emulator SD`, 'ok');
+    }
+  } catch (err) {
+    document.getElementById('emu-sync-status').textContent = `Auto-Sync note: ${err.message}`;
+  } finally {
+    appState.emuAutoSyncBusy = false;
+  }
+}
+
+// =========================================================================
+// TAB 3: Real Hardware SD Card File Manager (Mode A USB + Mode B Serial)
+// =========================================================================
+function initSdCardManagers() {
+  const hasFsa = typeof window.showDirectoryPicker === 'function';
+  if (!hasFsa) {
+    for (const id of ['emu-fsa-unsupported', 'cfg-fsa-unsupported', 'hw-usb-fsa-unsupported']) {
+      const el = document.getElementById(id);
+      if (el) el.style.display = 'block';
+    }
+    for (const id of ['btn-emu-link-folder', 'btn-cfg-local-folder', 'btn-hw-usb-open']) {
+      const b = document.getElementById(id);
+      if (b) b.disabled = true;
+    }
+  }
+}
+
+function setHwSdMode(mode) {
+  appState.hwSdMode = mode;
+  document.getElementById('hw-sd-tab-usb').classList.toggle('active', mode === 'usb');
+  document.getElementById('hw-sd-tab-serial').classList.toggle('active', mode === 'serial');
+  document.getElementById('hw-sd-mode-usb').style.display = mode === 'usb' ? 'flex' : 'none';
+  document.getElementById('hw-sd-mode-serial').style.display = mode === 'serial' ? 'flex' : 'none';
+}
+
+// ---- Mode A: USB Drive / Mounted SD (File System Access API) ----
+function hwUsbCurrentDir() {
+  if (appState.hwUsbDirStack.length === 0) return null;
+  return appState.hwUsbDirStack[appState.hwUsbDirStack.length - 1];
+}
+
+async function hwUsbOpenDirectory() {
+  if (typeof window.showDirectoryPicker !== 'function') {
+    toast('window.showDirectoryPicker is unavailable in this browser.', 'err');
+    return;
+  }
+  try {
+    const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+    appState.hwUsbDirStack = [{ name: handle.name || 'SD', handle }];
+    document.getElementById('hw-sd-status-badge').textContent = `USB: ${handle.name}`;
+    document.getElementById('hw-sd-status-badge').className = 'badge mono live';
+    document.getElementById('btn-hw-usb-refresh').disabled = false;
+    document.getElementById('btn-hw-usb-mkdir').disabled = false;
+    document.getElementById('btn-hw-usb-upload').disabled = false;
+    await hwUsbRefresh();
+  } catch (err) {
+    if (err.name !== 'AbortError') toast(`Open SD failed: ${err.message}`, 'err');
+  }
+}
+
+function hwUsbGoUp() {
+  if (appState.hwUsbDirStack.length <= 1) return;
+  appState.hwUsbDirStack.pop();
+  hwUsbRefresh();
+}
+
+function renderHwUsbBreadcrumb() {
+  const el = document.getElementById('hw-usb-breadcrumb');
+  el.innerHTML = '';
+  appState.hwUsbDirStack.forEach((item, idx) => {
+    if (idx > 0) {
+      const sep = document.createElement('span');
+      sep.className = 'sep';
+      sep.textContent = '/';
+      el.appendChild(sep);
+    }
+    const btn = document.createElement('button');
+    btn.textContent = item.name;
+    btn.onclick = () => {
+      appState.hwUsbDirStack = appState.hwUsbDirStack.slice(0, idx + 1);
+      hwUsbRefresh();
+    };
+    el.appendChild(btn);
+  });
+  document.getElementById('btn-hw-usb-up').disabled = appState.hwUsbDirStack.length <= 1;
+}
+
+async function hwUsbRefresh() {
+  const cur = hwUsbCurrentDir();
+  const tbody = document.getElementById('hw-usb-tbody');
+  if (!cur) return;
+  renderHwUsbBreadcrumb();
+
+  try {
+    const entries = [];
+    for await (const [name, handle] of cur.handle.entries()) {
+      let size = 0;
+      if (handle.kind === 'file') {
+        try { size = (await handle.getFile()).size; } catch (_) {}
+      }
+      entries.push({ name, kind: handle.kind, handle, size });
+    }
+    entries.sort((a, b) => ((b.kind === 'directory') - (a.kind === 'directory')) || a.name.localeCompare(b.name));
+
+    if (entries.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="4" class="muted">Directory is empty.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = '';
+    for (const e of entries) {
+      const isDir = e.kind === 'directory';
+      const tr = document.createElement('tr');
+
+      const tdName = document.createElement('td');
+      const btn = document.createElement('button');
+      btn.className = 'fm-name-btn' + (isDir ? ' is-dir' : '');
+      btn.textContent = (isDir ? '📁 ' : '📄 ') + e.name;
+      btn.onclick = () => {
+        if (isDir) {
+          appState.hwUsbDirStack.push({ name: e.name, handle: e.handle });
+          hwUsbRefresh();
+        } else {
+          hwUsbPreviewFile(e.handle, e.name);
+        }
+      };
+      tdName.appendChild(btn);
+
+      const tdType = document.createElement('td');
+      tdType.className = 'muted';
+      tdType.textContent = isDir ? 'Folder' : (e.name.includes('.') ? e.name.split('.').pop().toUpperCase() : 'File');
+
+      const tdSize = document.createElement('td');
+      tdSize.className = 'mono muted';
+      tdSize.textContent = isDir ? '—' : fmtBytes(e.size);
+
+      const tdAct = document.createElement('td');
+      tdAct.style.textAlign = 'right';
+      tdAct.style.whiteSpace = 'nowrap';
+      if (!isDir) {
+        const bPrev = document.createElement('button');
+        bPrev.className = 'sm'; bPrev.textContent = 'Preview';
+        bPrev.onclick = () => hwUsbPreviewFile(e.handle, e.name);
+        const bDl = document.createElement('button');
+        bDl.className = 'sm'; bDl.textContent = 'Download'; bDl.style.marginLeft = '4px';
+        bDl.onclick = () => hwUsbDownloadFile(e.handle, e.name);
+        tdAct.append(bPrev, bDl);
+      }
+      const bDel = document.createElement('button');
+      bDel.className = 'sm danger'; bDel.textContent = 'Delete'; bDel.style.marginLeft = '4px';
+      bDel.onclick = () => hwUsbDelete(e.name, isDir);
+      tdAct.appendChild(bDel);
+
+      tr.append(tdName, tdType, tdSize, tdAct);
+      tbody.appendChild(tr);
+    }
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="4" style="color:var(--err)">${escHtml(err.message)}</td></tr>`;
+  }
+}
+
+async function hwUsbPreviewFile(fileHandle, name) {
+  try {
+    const file = await fileHandle.getFile();
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    openFileModal({
+      title: `USB SD: ${name}`,
+      filename: name,
+      bytes,
+      onSave: async (newBytes) => {
+        const w = await fileHandle.createWritable();
+        try { await w.write(newBytes); } finally { await w.close(); }
+        await hwUsbRefresh();
+      },
+    });
+  } catch (err) {
+    toast(`Preview failed: ${err.message}`, 'err');
+  }
+}
+
+async function hwUsbDownloadFile(fileHandle, name) {
+  try {
+    const file = await fileHandle.getFile();
+    triggerBytesDownload(new Uint8Array(await file.arrayBuffer()), name);
+  } catch (err) {
+    toast(`Download failed: ${err.message}`, 'err');
+  }
+}
+
+async function hwUsbNewFolder() {
+  const cur = hwUsbCurrentDir();
+  if (!cur) return;
+  const name = prompt('New folder name on USB SD:');
+  if (!name || !name.trim()) return;
+  try {
+    await cur.handle.getDirectoryHandle(name.trim(), { create: true });
+    await hwUsbRefresh();
+  } catch (err) {
+    toast(`New folder failed: ${err.message}`, 'err');
+  }
+}
+
+async function hwUsbUploadFiles(input) {
+  const cur = hwUsbCurrentDir();
+  const files = Array.from(input.files || []);
+  input.value = '';
+  if (!cur || files.length === 0) return;
+  try {
+    for (const file of files) {
+      const fh = await cur.handle.getFileHandle(file.name, { create: true });
+      const w = await fh.createWritable();
+      try { await w.write(await file.arrayBuffer()); } finally { await w.close(); }
+    }
+    toast(`Copied ${files.length} file(s) to USB SD`, 'ok');
+    await hwUsbRefresh();
+  } catch (err) {
+    toast(`Upload failed: ${err.message}`, 'err');
+  }
+}
+
+async function hwUsbDelete(name, isDir) {
+  const cur = hwUsbCurrentDir();
+  if (!cur || !confirm(`Delete ${isDir ? 'folder' : 'file'} "${name}" from mounted SD card?`)) return;
+  try {
+    await cur.handle.removeEntry(name, { recursive: isDir });
+    toast(`Deleted ${name}`, 'ok');
+    await hwUsbRefresh();
+  } catch (err) {
+    toast(`Delete failed: ${err.message}`, 'err');
+  }
+}
+
+// ---- Mode B: Serial SD Bridge (microemu-sd & MicroPython Raw REPL) ----
+function onHwSerialSdProtoChange() {
+  const proto = document.getElementById('hw-serial-sd-proto').value;
+  document.getElementById('hw-serial-sd-snippet-details').style.display =
+    proto === 'microemu-sd' ? 'block' : 'none';
+}
+
+function setHwSerialSdRoot(root) {
+  document.getElementById('hw-serial-sd-root').value = root;
+  appState.hwSerialSdPath = root;
+  hwSerialSdRefresh(false);
+}
+
+function getHwSerialSdRoot() {
+  const raw = document.getElementById('hw-serial-sd-root').value.trim() || '/sd';
+  return raw.startsWith('/') ? raw : '/' + raw;
+}
+
+function hwSerialSdGoUp() {
+  const root = getHwSerialSdRoot();
+  appState.hwSerialSdPath = parentSdPath(appState.hwSerialSdPath, root);
+  hwSerialSdRefresh(false);
+}
+
+function setHwSerialSdProgress(visible, pct = 0, msg = '') {
+  const wrap = document.getElementById('hw-serial-sd-progress-wrap');
+  const bar = document.getElementById('hw-serial-sd-progress-bar');
+  const msgEl = document.getElementById('hw-serial-sd-msg');
+  wrap.style.display = visible ? 'block' : 'none';
+  bar.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+  if (msg) msgEl.textContent = msg;
+}
+
+async function hwSerialSdRefresh(resetToRoot = false) {
+  if (!appState.hwClient || !appState.hwClient.port) {
+    toast('Connect a Web Serial port above first.', 'err');
+    return;
+  }
+  const proto = document.getElementById('hw-serial-sd-proto').value;
+  const root = getHwSerialSdRoot();
+  if (resetToRoot || !appState.hwSerialSdPath || (!appState.hwSerialSdPath.startsWith(root) && root !== '/')) {
+    appState.hwSerialSdPath = root;
+  }
+  const monBaud = parseInt(document.getElementById('hw-monitor-baud').value, 10) || 115200;
+  const tbody = document.getElementById('hw-serial-sd-tbody');
+  const badge = document.getElementById('hw-sd-status-badge');
+
+  renderBreadcrumb('hw-serial-sd-breadcrumb', appState.hwSerialSdPath, root, (p) => {
+    appState.hwSerialSdPath = p;
+    hwSerialSdRefresh(false);
+  });
+
+  document.getElementById('hw-serial-sd-msg').textContent = `Listing ${appState.hwSerialSdPath} via ${proto}...`;
+  badge.textContent = `SERIAL (${proto})`;
+  badge.className = 'badge mono busy';
+
+  try {
+    const res = await appState.hwClient.sdList(proto, appState.hwSerialSdPath, monBaud);
+    const entries = Array.isArray(res.entries) ? res.entries : [];
+    entries.sort((a, b) => (b.is_dir - a.is_dir) || a.name.localeCompare(b.name));
+
+    badge.textContent = `SERIAL: ${appState.hwSerialSdPath}`;
+    badge.className = 'badge mono live';
+    document.getElementById('hw-serial-sd-msg').textContent = `${entries.length} item(s) in ${appState.hwSerialSdPath}`;
+
+    if (entries.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="4" class="muted">Directory is empty.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = '';
+    for (const e of entries) {
+      const fullPath = e.path || joinSdPath(appState.hwSerialSdPath, e.name);
+      const tr = document.createElement('tr');
+
+      const tdName = document.createElement('td');
+      const btn = document.createElement('button');
+      btn.className = 'fm-name-btn' + (e.is_dir ? ' is-dir' : '');
+      btn.textContent = (e.is_dir ? '📁 ' : '📄 ') + e.name;
+      btn.onclick = () => {
+        if (e.is_dir) { appState.hwSerialSdPath = fullPath; hwSerialSdRefresh(false); }
+        else hwSerialSdPreviewFile(fullPath, e.name);
+      };
+      tdName.appendChild(btn);
+
+      const tdType = document.createElement('td');
+      tdType.className = 'muted';
+      tdType.textContent = e.is_dir ? 'Folder' : (e.name.includes('.') ? e.name.split('.').pop().toUpperCase() : 'File');
+
+      const tdSize = document.createElement('td');
+      tdSize.className = 'mono muted';
+      tdSize.textContent = e.is_dir ? '—' : fmtBytes(e.size);
+
+      const tdAct = document.createElement('td');
+      tdAct.style.textAlign = 'right';
+      tdAct.style.whiteSpace = 'nowrap';
+      if (!e.is_dir) {
+        const bPrev = document.createElement('button');
+        bPrev.className = 'sm'; bPrev.textContent = 'Preview';
+        bPrev.onclick = () => hwSerialSdPreviewFile(fullPath, e.name);
+        const bDl = document.createElement('button');
+        bDl.className = 'sm'; bDl.textContent = 'Download'; bDl.style.marginLeft = '4px';
+        bDl.onclick = () => hwSerialSdDownloadFile(fullPath, e.name);
+        tdAct.append(bPrev, bDl);
+      }
+      const bDel = document.createElement('button');
+      bDel.className = 'sm danger'; bDel.textContent = 'Delete'; bDel.style.marginLeft = '4px';
+      bDel.onclick = () => hwSerialSdDelete(fullPath, e.name);
+      tdAct.appendChild(bDel);
+
+      tr.append(tdName, tdType, tdSize, tdAct);
+      tbody.appendChild(tr);
+    }
+  } catch (err) {
+    badge.textContent = 'SERIAL SD ERR';
+    badge.className = 'badge err';
+    document.getElementById('hw-serial-sd-msg').textContent = err.message;
+    tbody.innerHTML = `<tr><td colspan="4" style="color:var(--err)">${escHtml(err.message)}</td></tr>`;
+  }
+}
+
+async function hwSerialSdPreviewFile(fullPath, name) {
+  if (!appState.hwClient || !appState.hwClient.port) return;
+  const proto = document.getElementById('hw-serial-sd-proto').value;
+  const monBaud = parseInt(document.getElementById('hw-monitor-baud').value, 10) || 115200;
+  try {
+    setHwSerialSdProgress(true, 10, `Reading ${fullPath}...`);
+    const bytes = await appState.hwClient.sdGet(proto, fullPath, (pct, got, tot) => {
+      setHwSerialSdProgress(true, pct, `Downloading ${name}: ${fmtBytes(got)} / ${fmtBytes(tot)}`);
+    }, monBaud);
+    setHwSerialSdProgress(false, 100, `Loaded ${name} (${fmtBytes(bytes.length)})`);
+    openFileModal({
+      title: `Hardware SD (${proto}): ${fullPath}`,
+      filename: name,
+      bytes,
+      onSave: async (newBytes) => {
+        setHwSerialSdProgress(true, 5, `Writing ${fullPath}...`);
+        await appState.hwClient.sdPut(proto, fullPath, newBytes, (pct, sent, tot) => {
+          setHwSerialSdProgress(true, pct, `Uploading ${name}: ${fmtBytes(sent)} / ${fmtBytes(tot)}`);
+        }, monBaud);
+        setHwSerialSdProgress(false, 100, `Saved ${name}`);
+        await hwSerialSdRefresh(false);
+      },
+    });
+  } catch (err) {
+    setHwSerialSdProgress(false, 0, `Read failed: ${err.message}`);
+    toast(`Read failed: ${err.message}`, 'err');
+  }
+}
+
+async function hwSerialSdDownloadFile(fullPath, name) {
+  if (!appState.hwClient || !appState.hwClient.port) return;
+  const proto = document.getElementById('hw-serial-sd-proto').value;
+  const monBaud = parseInt(document.getElementById('hw-monitor-baud').value, 10) || 115200;
+  try {
+    setHwSerialSdProgress(true, 5, `Downloading ${name}...`);
+    const bytes = await appState.hwClient.sdGet(proto, fullPath, (pct, got, tot) => {
+      setHwSerialSdProgress(true, pct, `Downloading ${name}: ${fmtBytes(got)} / ${fmtBytes(tot)}`);
+    }, monBaud);
+    triggerBytesDownload(bytes, name);
+    setHwSerialSdProgress(false, 100, `Downloaded ${name} (${fmtBytes(bytes.length)})`);
+  } catch (err) {
+    setHwSerialSdProgress(false, 0, `Download failed: ${err.message}`);
+    toast(`Download failed: ${err.message}`, 'err');
+  }
+}
+
+async function hwSerialSdNewFolder() {
+  if (!appState.hwClient || !appState.hwClient.port) {
+    toast('Connect a Web Serial port first.', 'err');
+    return;
+  }
+  const name = prompt('New folder name on hardware SD:');
+  if (!name || !name.trim()) return;
+  const proto = document.getElementById('hw-serial-sd-proto').value;
+  const monBaud = parseInt(document.getElementById('hw-monitor-baud').value, 10) || 115200;
+  try {
+    await appState.hwClient.sdMkdir(proto, joinSdPath(appState.hwSerialSdPath, name.trim()), monBaud);
+    toast(`Created folder ${name.trim()}`, 'ok');
+    await hwSerialSdRefresh(false);
+  } catch (err) {
+    toast(`mkdir failed: ${err.message}`, 'err');
+  }
+}
+
+async function hwSerialSdUploadFiles(input) {
+  const files = Array.from(input.files || []);
+  input.value = '';
+  if (!appState.hwClient || !appState.hwClient.port || files.length === 0) return;
+  const proto = document.getElementById('hw-serial-sd-proto').value;
+  const monBaud = parseInt(document.getElementById('hw-monitor-baud').value, 10) || 115200;
+  try {
+    for (const file of files) {
+      const target = joinSdPath(appState.hwSerialSdPath, file.name);
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      setHwSerialSdProgress(true, 1, `Uploading ${file.name} (${fmtBytes(bytes.length)})...`);
+      await appState.hwClient.sdPut(proto, target, bytes, (pct, sent, tot) => {
+        setHwSerialSdProgress(true, pct, `Uploading ${file.name}: ${fmtBytes(sent)} / ${fmtBytes(tot)} (${pct}%)`);
+      }, monBaud);
+    }
+    setHwSerialSdProgress(false, 100, `Uploaded ${files.length} file(s).`);
+    toast(`Uploaded ${files.length} file(s) over Serial SD Bridge`, 'ok');
+    await hwSerialSdRefresh(false);
+  } catch (err) {
+    setHwSerialSdProgress(false, 0, `Upload failed: ${err.message}`);
+    toast(`Upload failed: ${err.message}`, 'err');
+  }
+}
+
+async function hwSerialSdDelete(fullPath, name) {
+  if (!appState.hwClient || !appState.hwClient.port) return;
+  if (!confirm(`Delete "${name}" from real hardware SD card?`)) return;
+  const proto = document.getElementById('hw-serial-sd-proto').value;
+  const monBaud = parseInt(document.getElementById('hw-monitor-baud').value, 10) || 115200;
+  try {
+    await appState.hwClient.sdDelete(proto, fullPath, monBaud);
+    toast(`Deleted ${name}`, 'ok');
+    await hwSerialSdRefresh(false);
+  } catch (err) {
+    toast(`Delete failed: ${err.message}`, 'err');
+  }
+}
+
+// =========================================================================
+// Boot Initialization
+// =========================================================================
+(async function boot() {
+  initHardwareTab();
+  initSdCardManagers();
+  await Promise.all([
+    loadBoards(),
+    loadUploads(),
+    refreshSessions(),
+  ]);
+})();
+</script>
+</body>
+</html>

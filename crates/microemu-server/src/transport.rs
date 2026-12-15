@@ -99,12 +99,15 @@ fn normalize_mcp_path(mcp_path: &str) -> String {
 }
 
 /// Build the Axum router serving:
+/// - Embedded Web UI workbench (`GET /`, `GET /static/esp_flasher.js`)
+/// - Full REST API, artifact uploads, virtual FAT32 SD card endpoints, crash analyzer & per-session WebSockets (`/api/...`)
 /// - Streamable HTTP MCP endpoint at `mcp_path` (`POST`, `GET`, `DELETE`)
 /// - Legacy HTTP+SSE compatibility (`GET /sse`, `POST /messages?sessionId=<id>`)
 /// - Health check (`GET /health`)
-/// - Shipped Agent Skill (`GET /skill`, `GET /SKILL.md`)
+/// - Shipped Agent Skill (`GET /skill`, `GET /SKILL.md`, `GET /api/skill`)
 pub fn build_http_router(server: Arc<McpServer>, mcp_path: &str) -> Router {
     let normalized_path = normalize_mcp_path(mcp_path);
+    let rest_router = crate::rest::build_rest_router(Arc::clone(&server));
     let state = Arc::new(HttpState {
         server,
         mcp_path: normalized_path.clone(),
@@ -113,7 +116,7 @@ pub fn build_http_router(server: Arc<McpServer>, mcp_path: &str) -> Router {
         sse_senders: StdMutex::new(HashMap::new()),
     });
 
-    Router::new()
+    let mcp_router = Router::new()
         .route(
             &normalized_path,
             post(mcp_http_post)
@@ -125,10 +128,12 @@ pub fn build_http_router(server: Arc<McpServer>, mcp_path: &str) -> Router {
         .route("/health", get(health_handler))
         .route("/skill", get(skill_handler))
         .route("/SKILL.md", get(skill_handler))
-        .with_state(state)
+        .with_state(state);
+
+    mcp_router.merge(rest_router)
 }
 
-/// Serve the MCP HTTP router on an already-bound `TcpListener`.
+/// Serve the unified Web UI + REST API + MCP HTTP router on an already-bound `TcpListener`.
 pub async fn serve_http_on_listener(
     listener: TcpListener,
     server: Arc<McpServer>,
@@ -137,9 +142,10 @@ pub async fn serve_http_on_listener(
     let normalized = normalize_mcp_path(mcp_path);
     let app = build_http_router(server, &normalized);
     if let Ok(addr) = listener.local_addr() {
-        info!(
-            "microemu MCP HTTP server listening on http://{addr}{normalized} (legacy SSE: /sse, skill: /skill)"
-        );
+        info!("microemu server listening:");
+        info!("  Web UI:   http://{addr}/");
+        info!("  REST API: http://{addr}/api");
+        info!("  MCP:      http://{addr}{normalized} (legacy SSE: /sse, skill: /skill)");
     }
     axum::serve(listener, app).await?;
     Ok(())
@@ -381,7 +387,7 @@ async fn health_handler(State(state): State<Arc<HttpState>>) -> impl IntoRespons
         StatusCode::OK,
         Json(json!({
             "status": "ok",
-            "service": "microemu-mcp",
+            "service": "microemu-server",
             "version": env!("CARGO_PKG_VERSION"),
             "mcp_path": state.mcp_path,
             "active_session": active,

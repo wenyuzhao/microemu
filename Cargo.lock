@@ -789,8 +789,8 @@ dependencies = [
  "microemu-core",
  "microemu-cosim",
  "microemu-machine",
- "microemu-mcp",
  "microemu-peripherals",
+ "microemu-server",
  "microemu-ui",
  "serde_json",
  "tokio",
@@ -853,7 +853,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "microemu-mcp"
+name = "microemu-peripherals"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "microemu-config",
+ "microemu-core",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
+name = "microemu-server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -867,19 +880,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "tracing",
-]
-
-[[package]]
-name = "microemu-peripherals"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "microemu-config",
- "microemu-core",
- "serde",
- "serde_json",
  "tracing",
 ]
 

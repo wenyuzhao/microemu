@@ -392,7 +392,7 @@ async fn ws_stream(ws: WebSocketUpgrade, State(handle): State<MachineHandle>) ->
     ws.on_upgrade(move |socket| handle_ws(socket, handle))
 }
 
-async fn handle_ws(mut socket: WebSocket, handle: MachineHandle) {
+pub async fn handle_ws(mut socket: WebSocket, handle: MachineHandle) {
     let mut last_gen: Option<u64> = None;
     let mut frame_tick = tokio::time::interval(Duration::from_millis(16)); // up to ~60 FPS
     let mut state_tick = tokio::time::interval(Duration::from_millis(100)); // 10 Hz HUD telemetry

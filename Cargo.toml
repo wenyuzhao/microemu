@@ -7,7 +7,7 @@ members = [
     "crates/microemu-peripherals",
     "crates/microemu-machine",
     "crates/microemu-ui",
-    "crates/microemu-mcp",
+    "crates/microemu-server",
     "crates/microemu-cli",
 ]
 default-members = ["crates/microemu-cli"]
@@ -44,4 +44,4 @@ microemu-config = { path = "crates/microemu-config" }
 microemu-peripherals = { path = "crates/microemu-peripherals" }
 microemu-machine = { path = "crates/microemu-machine" }
 microemu-ui = { path = "crates/microemu-ui" }
-microemu-mcp = { path = "crates/microemu-mcp" }
+microemu-server = { path = "crates/microemu-server" }

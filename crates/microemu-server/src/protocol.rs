@@ -4,7 +4,6 @@ use crate::tools::{ToolDispatchError, call_tool, tool_definitions};
 use anyhow::Result;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use microemu_config::discover_boards;
 use microemu_machine::Machine;
 use serde_json::{Value, json};
 
@@ -262,7 +261,7 @@ impl McpServer {
             ),
             "microemu://boards" => {
                 let boards_dir = self.sessions.resolve_boards_dir();
-                match discover_boards(&boards_dir) {
+                match self.sessions.discover_all_boards() {
                     Ok(discovered) => {
                         let boards: Vec<Value> = discovered
                             .into_iter()

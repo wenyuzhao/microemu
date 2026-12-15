@@ -1,9 +1,13 @@
+use crate::uploads::ArtifactStore;
 use anyhow::{Context, Result, anyhow, bail};
-use microemu_config::{BoardConfig, discover_boards, load_board_file, parse_board_toml};
+use microemu_config::{
+    BoardConfig, StorageConfig, discover_boards, load_board_file, parse_board_toml,
+};
 use microemu_core::{CpuBackendRegistry, HostCommand};
 use microemu_machine::{CrashReport, Machine, MachineHandle, MachineLaunchOptions};
 use microemu_ui::serve_ui_on_listener;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -22,6 +26,9 @@ pub struct McpServerConfig {
     /// Optional default bind address for spawning the Web UI alongside MCP sessions.
     /// `None`, `""`, or `"none"` disables automatic Web UI spawning unless requested per session.
     pub default_ui_addr: Option<String>,
+    /// Optional directory for uploaded artifacts, saved board TOMLs, and virtual SD images.
+    /// Defaults to `<temp_dir>/microemu-uploads-<pid>`.
+    pub uploads_dir: Option<PathBuf>,
 }
 
 impl Default for McpServerConfig {
@@ -30,6 +37,7 @@ impl Default for McpServerConfig {
             boards_dir: PathBuf::from("boards"),
             esp_emu_bin: PathBuf::from("esp-emu"),
             default_ui_addr: None,
+            uploads_dir: None,
         }
     }
 }
@@ -44,16 +52,20 @@ pub enum SessionStatus {
     Failed { error: String },
 }
 
-/// Parameters for launching a new emulator session via MCP `start_machine`.
+/// Parameters for launching a new emulator session via MCP `start_machine` or REST `POST /api/sessions`.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct StartMachineRequest {
     pub board: Option<String>,
     pub board_toml: Option<String>,
     pub firmware: Option<String>,
+    pub firmware_upload_id: Option<String>,
     pub elf: Option<String>,
+    pub elf_upload_id: Option<String>,
     pub efuse: Option<String>,
+    pub efuse_upload_id: Option<String>,
     pub sd_image: Option<String>,
+    pub sd_upload_id: Option<String>,
     pub esp_emu: Option<String>,
     pub cosim_tcp: Option<String>,
     pub connect_cosim: bool,
@@ -91,6 +103,10 @@ pub struct SessionSummary {
     pub firmware: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub elf: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sd_image: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sd_upload_id: Option<String>,
     pub crashed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub crash_reason: Option<String>,
@@ -104,14 +120,37 @@ pub struct SessionContext {
     pub session_id: String,
     pub handle: MachineHandle,
     offline_machine: Option<Arc<StdMutex<Machine>>>,
+    control_tcp: Option<String>,
     status: Arc<StdMutex<SessionStatus>>,
     last_crash: Arc<StdMutex<Option<CrashReport>>>,
+    sd_image: Arc<StdMutex<Option<PathBuf>>>,
+    sd_upload_id: Arc<StdMutex<Option<String>>>,
 }
 
 impl SessionContext {
     /// Current lifecycle status of this session.
     pub fn status(&self) -> SessionStatus {
         self.status.lock().unwrap().clone()
+    }
+
+    /// Returns `true` if this is an offline session (not backed by a live `esp-emu` process).
+    pub fn is_offline(&self) -> bool {
+        self.offline_machine.is_some()
+    }
+
+    /// Configured `--control-tcp` address, if any.
+    pub fn control_tcp(&self) -> Option<&str> {
+        self.control_tcp.as_deref()
+    }
+
+    /// Currently attached SD card image path, if any.
+    pub fn sd_image(&self) -> Option<PathBuf> {
+        self.sd_image.lock().unwrap().clone()
+    }
+
+    /// Currently attached SD card artifact upload ID, if any.
+    pub fn sd_upload_id(&self) -> Option<String> {
+        self.sd_upload_id.lock().unwrap().clone()
     }
 
     /// Return the latest crash report captured for this session (or analyze on demand).
@@ -152,6 +191,8 @@ struct SessionEntry {
     ui_url: Option<String>,
     firmware: Option<String>,
     elf: Option<String>,
+    sd_image: Arc<StdMutex<Option<PathBuf>>>,
+    sd_upload_id: Arc<StdMutex<Option<String>>>,
     status: Arc<StdMutex<SessionStatus>>,
     last_crash: Arc<StdMutex<Option<CrashReport>>>,
     run_task: Option<JoinHandle<()>>,
@@ -168,6 +209,8 @@ impl SessionEntry {
             .unwrap()
             .clone()
             .or_else(|| self.handle.last_crash());
+        let sd_image = self.sd_image.lock().unwrap().clone();
+        let sd_upload_id = self.sd_upload_id.lock().unwrap().clone();
         SessionSummary {
             session_id: self.id.clone(),
             active: active_id == Some(self.id.as_str()),
@@ -183,9 +226,24 @@ impl SessionEntry {
             ui_url: self.ui_url.clone(),
             firmware: self.firmware.clone(),
             elf: self.elf.clone(),
+            sd_image,
+            sd_upload_id,
             crashed: crash.is_some(),
             crash_reason: crash.as_ref().map(|c| c.reason.clone()),
             crash_summary: crash.as_ref().map(|c| c.formatted.clone()),
+        }
+    }
+
+    fn context(&self) -> SessionContext {
+        SessionContext {
+            session_id: self.id.clone(),
+            handle: self.handle.clone(),
+            offline_machine: self.offline_machine.clone(),
+            control_tcp: self.control_tcp.clone(),
+            status: Arc::clone(&self.status),
+            last_crash: Arc::clone(&self.last_crash),
+            sd_image: Arc::clone(&self.sd_image),
+            sd_upload_id: Arc::clone(&self.sd_upload_id),
         }
     }
 }
@@ -229,16 +287,28 @@ impl Drop for StartReservationGuard {
     }
 }
 
-/// Manages one or more emulated `Machine` sessions for the MCP server.
+/// Manages one or more emulated `Machine` sessions and uploaded artifacts.
 pub struct SessionManager {
     config: McpServerConfig,
+    artifacts: Arc<ArtifactStore>,
     state: Arc<StdMutex<ManagerState>>,
 }
 
 impl SessionManager {
     pub fn new(config: McpServerConfig) -> Self {
+        let uploads_dir = config.uploads_dir.clone().unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("microemu-uploads-{}", std::process::id()))
+        });
+        let artifacts = Arc::new(ArtifactStore::new(uploads_dir.clone()).unwrap_or_else(|e| {
+            panic!(
+                "failed to initialize artifact store at '{}': {e:#}",
+                uploads_dir.display()
+            )
+        }));
+
         Self {
             config,
+            artifacts,
             state: Arc::new(StdMutex::new(ManagerState {
                 next_id: 1,
                 active_session: None,
@@ -247,6 +317,10 @@ impl SessionManager {
                 reserved_ports: HashSet::new(),
             })),
         }
+    }
+
+    pub fn artifacts(&self) -> &Arc<ArtifactStore> {
+        &self.artifacts
     }
 
     async fn allocate_reserved_port(
@@ -283,6 +357,11 @@ impl SessionManager {
         &self.config
     }
 
+    /// Directory where user-saved custom board TOMLs are stored inside the artifact store.
+    pub fn saved_boards_dir(&self) -> PathBuf {
+        self.artifacts.root_dir().join("boards")
+    }
+
     /// Resolve the boards directory using configured path, `MICROEMU_BOARDS_DIR`,
     /// or paths relative to the current executable.
     pub fn resolve_boards_dir(&self) -> PathBuf {
@@ -308,6 +387,43 @@ impl SessionManager {
         self.config.boards_dir.clone()
     }
 
+    /// Discover all built-in boards plus any custom boards saved under `<uploads_dir>/boards/`.
+    pub fn discover_all_boards(&self) -> Result<Vec<(PathBuf, BoardConfig)>> {
+        let boards_dir = self.resolve_boards_dir();
+        let mut by_id: HashMap<String, (PathBuf, BoardConfig)> = HashMap::new();
+        let mut order: Vec<String> = Vec::new();
+
+        if boards_dir.exists() {
+            for (path, cfg) in discover_boards(&boards_dir)? {
+                let key = cfg.board.id.to_ascii_lowercase();
+                if !by_id.contains_key(&key) {
+                    order.push(key.clone());
+                }
+                by_id.insert(key, (path, cfg));
+            }
+        }
+
+        let saved_dir = self.saved_boards_dir();
+        if saved_dir.exists()
+            && let Ok(saved) = discover_boards(&saved_dir)
+        {
+            for (path, cfg) in saved {
+                let key = cfg.board.id.to_ascii_lowercase();
+                if !by_id.contains_key(&key) {
+                    order.push(key.clone());
+                }
+                by_id.insert(key, (path, cfg));
+            }
+        }
+
+        let mut out: Vec<(PathBuf, BoardConfig)> = order
+            .into_iter()
+            .filter_map(|k| by_id.remove(&k))
+            .collect();
+        out.sort_by(|a, b| a.1.board.id.cmp(&b.1.board.id));
+        Ok(out)
+    }
+
     /// Resolve the `esp-emu` executable path with `~/.local/bin/esp-emu` fallback.
     pub fn resolve_esp_emu_bin(&self, explicit: Option<&Path>) -> PathBuf {
         let path = explicit.unwrap_or(&self.config.esp_emu_bin);
@@ -325,21 +441,29 @@ impl SessionManager {
         path.to_path_buf()
     }
 
-    /// Resolve a board by `.toml` file path or board ID in the resolved boards directory.
-    pub fn resolve_board(&self, spec: &str) -> Result<BoardConfig> {
+    /// Resolve a board by `.toml` file path or board ID, returning both the parsed config and its file path.
+    pub fn resolve_board_with_path(&self, spec: &str) -> Result<(BoardConfig, PathBuf)> {
         let direct = Path::new(spec);
         if direct.exists() {
-            return load_board_file(direct);
+            return Ok((load_board_file(direct)?, direct.to_path_buf()));
         }
+
+        let saved_dir = self.saved_boards_dir();
+        let saved_by_name = saved_dir.join(format!("{spec}.toml"));
+        if saved_by_name.exists() {
+            return Ok((load_board_file(&saved_by_name)?, saved_by_name));
+        }
+
         let boards_dir = self.resolve_boards_dir();
         let by_name = boards_dir.join(format!("{spec}.toml"));
         if by_name.exists() {
-            return load_board_file(&by_name);
+            return Ok((load_board_file(&by_name)?, by_name));
         }
-        for (_path, cfg) in discover_boards(&boards_dir)? {
+
+        for (path, cfg) in self.discover_all_boards()? {
             if cfg.board.id.eq_ignore_ascii_case(spec) || cfg.board.name.eq_ignore_ascii_case(spec)
             {
-                return Ok(cfg);
+                return Ok((cfg, path));
             }
         }
         Err(anyhow!(
@@ -347,6 +471,54 @@ impl SessionManager {
             spec,
             boards_dir.display()
         ))
+    }
+
+    /// Resolve a board by `.toml` file path or board ID in the resolved boards directory.
+    pub fn resolve_board(&self, spec: &str) -> Result<BoardConfig> {
+        let (cfg, _path) = self.resolve_board_with_path(spec)?;
+        Ok(cfg)
+    }
+
+    /// Inspect a board and return full JSON metadata PLUS raw `toml` content and resolved `path`.
+    pub fn inspect_board_with_toml(&self, board_spec: &str) -> Result<Value> {
+        let (cfg, path) = self.resolve_board_with_path(board_spec)?;
+        let toml = std::fs::read_to_string(&path).ok();
+        let cpus = CpuBackendRegistry::with_builtins();
+        let machine = Machine::build_offline(cfg.clone(), &cpus)?;
+        let snap = machine.handle().snapshot();
+
+        Ok(json!({
+            "board": cfg.board,
+            "soc": cfg.soc,
+            "ui": cfg.ui,
+            "buses": cfg.buses,
+            "storage": cfg.storage,
+            "network": cfg.network,
+            "display": snap.display,
+            "peripherals": snap.peripherals,
+            "toml": toml,
+            "path": path.display().to_string(),
+        }))
+    }
+
+    fn resolve_artifact_or_path(
+        &self,
+        upload_id: Option<&str>,
+        explicit_path: Option<&str>,
+        field_name: &str,
+    ) -> Result<(Option<PathBuf>, Option<String>)> {
+        if let Some(id) = upload_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let rec = self
+                .artifacts
+                .get(id)
+                .ok_or_else(|| anyhow!("{field_name} '{id}' not found in artifact store"))?;
+            return Ok((Some(rec.path), Some(rec.id)));
+        }
+        let path = explicit_path
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        Ok((path, None))
     }
 
     /// Launch a full emulated machine session, optionally starting a live Web UI.
@@ -357,6 +529,27 @@ impl SessionManager {
             _ => bail!("start_machine requires either 'board' or 'board_toml'"),
         };
 
+        let (firmware_path, _fw_id) = self.resolve_artifact_or_path(
+            req.firmware_upload_id.as_deref(),
+            req.firmware.as_deref(),
+            "firmware_upload_id",
+        )?;
+        let (elf_path, _elf_id) = self.resolve_artifact_or_path(
+            req.elf_upload_id.as_deref(),
+            req.elf.as_deref(),
+            "elf_upload_id",
+        )?;
+        let (efuse_path, _efuse_id) = self.resolve_artifact_or_path(
+            req.efuse_upload_id.as_deref(),
+            req.efuse.as_deref(),
+            "efuse_upload_id",
+        )?;
+        let (sd_path, sd_upload_id) = self.resolve_artifact_or_path(
+            req.sd_upload_id.as_deref(),
+            req.sd_image.as_deref(),
+            "sd_upload_id",
+        )?;
+
         // Reserve session ID atomically before launching so concurrent calls cannot collide.
         let session_id = {
             let mut guard = self.state.lock().unwrap();
@@ -364,6 +557,9 @@ impl SessionManager {
                 let id = requested.trim().to_string();
                 if id.is_empty() {
                     bail!("session_id must not be empty");
+                }
+                if id.eq_ignore_ascii_case("active") {
+                    bail!("session_id 'active' is reserved");
                 }
                 if guard.sessions.contains_key(&id) || guard.starting_sessions.contains(&id) {
                     bail!("session '{id}' already exists");
@@ -432,10 +628,10 @@ impl SessionManager {
 
         let opts = MachineLaunchOptions {
             esp_emu_bin,
-            firmware: req.firmware.as_ref().map(PathBuf::from),
-            elf: req.elf.as_ref().map(PathBuf::from),
-            efuse: req.efuse.as_ref().map(PathBuf::from),
-            sd_image: req.sd_image.as_ref().map(PathBuf::from),
+            firmware: firmware_path.clone(),
+            elf: elf_path.clone(),
+            efuse: efuse_path,
+            sd_image: sd_path.clone(),
             cosim_tcp_addr: cosim_tcp.clone(),
             control_tcp_addr: control_tcp.clone(),
             external_cosim_only: req.connect_cosim,
@@ -515,9 +711,10 @@ impl SessionManager {
             }
         });
 
-        let resolved_elf = req
-            .elf
+        let resolved_elf = elf_path
+            .map(|p| p.display().to_string())
             .or_else(|| handle.elf_path().map(|p| p.display().to_string()));
+        let resolved_firmware = firmware_path.map(|p| p.display().to_string());
 
         let entry = SessionEntry {
             id: session_id.clone(),
@@ -530,8 +727,10 @@ impl SessionManager {
             control_tcp,
             gdb_port,
             ui_url,
-            firmware: req.firmware,
+            firmware: resolved_firmware,
             elf: resolved_elf,
+            sd_image: Arc::new(StdMutex::new(sd_path)),
+            sd_upload_id: Arc::new(StdMutex::new(sd_upload_id)),
             status,
             last_crash,
             run_task: Some(run_task),
@@ -564,6 +763,9 @@ impl SessionManager {
                 if id.is_empty() {
                     bail!("session_id must not be empty");
                 }
+                if id.eq_ignore_ascii_case("active") {
+                    bail!("session_id 'active' is reserved");
+                }
                 if guard.sessions.contains_key(&id) || guard.starting_sessions.contains(&id) {
                     bail!("session '{id}' already exists");
                 }
@@ -593,6 +795,8 @@ impl SessionManager {
             ui_url: None,
             firmware: None,
             elf: None,
+            sd_image: Arc::new(StdMutex::new(None)),
+            sd_upload_id: Arc::new(StdMutex::new(None)),
             status: Arc::new(StdMutex::new(SessionStatus::Offline)),
             last_crash: Arc::new(StdMutex::new(None)),
             run_task: None,
@@ -617,11 +821,14 @@ impl SessionManager {
         (active, items)
     }
 
-    /// Resolve a session by explicit `session_id` or fall back to the active session.
-    pub async fn get_session(&self, session_id: Option<&str>) -> Result<SessionContext> {
+    /// Resolve a session by explicit ID, treating `None`, `Some("")`, and `Some("active")` as the active session.
+    pub fn resolve_session_id(&self, id: Option<&str>) -> Result<SessionContext> {
         let guard = self.state.lock().unwrap();
-        let target_id = match session_id.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(id) => id.to_string(),
+        let target_id = match id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("active"))
+        {
+            Some(explicit) => explicit.to_string(),
             None => guard
                 .active_session
                 .clone()
@@ -631,20 +838,133 @@ impl SessionManager {
             .sessions
             .get(&target_id)
             .ok_or_else(|| anyhow!("session '{target_id}' not found"))?;
-        Ok(SessionContext {
-            session_id: entry.id.clone(),
-            handle: entry.handle.clone(),
-            offline_machine: entry.offline_machine.clone(),
-            status: Arc::clone(&entry.status),
-            last_crash: Arc::clone(&entry.last_crash),
-        })
+        Ok(entry.context())
+    }
+
+    /// Resolve a session by explicit `session_id` or fall back to the active session.
+    pub async fn get_session(&self, session_id: Option<&str>) -> Result<SessionContext> {
+        self.resolve_session_id(session_id)
+    }
+
+    /// Update the SD image path and optional upload ID attached to a session.
+    pub fn attach_sd_image(
+        &self,
+        session_id: Option<&str>,
+        path: PathBuf,
+        upload_id: Option<String>,
+    ) -> Result<()> {
+        let ctx = self.resolve_session_id(session_id)?;
+        *ctx.sd_image.lock().unwrap() = Some(path);
+        *ctx.sd_upload_id.lock().unwrap() = upload_id;
+        Ok(())
+    }
+
+    /// Attach an existing or newly created FAT32 SD image to a session, and remount it on live `esp-emu` if applicable.
+    pub async fn attach_or_remount_sd(
+        &self,
+        session_id: Option<&str>,
+        upload_id: Option<&str>,
+        create_size_mb: Option<u32>,
+        force_remount: bool,
+    ) -> Result<(PathBuf, Option<String>)> {
+        let ctx = self.resolve_session_id(session_id)?;
+
+        let normalized_upload = upload_id.map(str::trim).filter(|s| !s.is_empty());
+        let (path, resolved_upload_id, newly_attached) = if let Some(uid) = normalized_upload {
+            let rec = self
+                .artifacts
+                .get(uid)
+                .ok_or_else(|| anyhow!("SD artifact '{uid}' not found"))?;
+            let changed = ctx.sd_image().as_deref() != Some(rec.path.as_path());
+            (rec.path, Some(rec.id), changed)
+        } else if let Some(existing) = ctx.sd_image()
+            && create_size_mb.is_none()
+        {
+            (existing, ctx.sd_upload_id(), false)
+        } else {
+            let artifacts = Arc::clone(&self.artifacts);
+            let img_name = format!("{}-sd.img", ctx.session_id);
+            let size_mb = create_size_mb.unwrap_or(64);
+            let rec = tokio::task::spawn_blocking(move || {
+                artifacts.create_sd_image(Some(&img_name), size_mb)
+            })
+            .await
+            .context("SD image creation task panicked")??;
+            (rec.path, Some(rec.id), true)
+        };
+
+        *ctx.sd_image.lock().unwrap() = Some(path.clone());
+        *ctx.sd_upload_id.lock().unwrap() = resolved_upload_id.clone();
+
+        if force_remount || newly_attached {
+            self.remount_sd_on_ctx(&ctx, &path).await;
+        }
+
+        Ok((path, resolved_upload_id))
+    }
+
+    /// If the session is live with `--control-tcp`, has an attached SD image, and the board declares `[[storage]]`,
+    /// eject and re-insert the SD image so the emulated guest sees updated host-written FAT32 contents.
+    pub async fn remount_sd_if_live(&self, session_id: Option<&str>) -> Result<()> {
+        let ctx = self.resolve_session_id(session_id)?;
+        if let Some(path) = ctx.sd_image() {
+            self.remount_sd_on_ctx(&ctx, &path).await;
+        }
+        Ok(())
+    }
+
+    async fn remount_sd_on_ctx(&self, ctx: &SessionContext, path: &Path) {
+        if ctx.is_offline() || ctx.control_tcp().is_none() || !ctx.handle.is_running() {
+            return;
+        }
+        let cfg = ctx.handle.board_config();
+        let Some(storage) = cfg.storage.first() else {
+            warn!(
+                session_id = %ctx.session_id,
+                board_id = %cfg.board.id,
+                "board has no [[storage]] entry; keeping SD image attached locally without live sd insert"
+            );
+            return;
+        };
+
+        let spec = match storage {
+            StorageConfig::SdSpi { cs, cd, .. } => {
+                let cd_suffix = cd
+                    .as_ref()
+                    .and_then(|p| p.as_mcu())
+                    .map(|pin| format!(",cd={pin}"))
+                    .unwrap_or_default();
+                format!("{},cs={}{}", path.display(), cs, cd_suffix)
+            }
+            StorageConfig::Sdmmc { slot, cd, .. } => {
+                let cd_suffix = cd
+                    .as_ref()
+                    .and_then(|p| p.as_mcu())
+                    .map(|pin| format!(",cd={pin}"))
+                    .unwrap_or_default();
+                format!("{},slot={}{}", path.display(), slot, cd_suffix)
+            }
+        };
+
+        // Best-effort eject (ignore error if no card was previously inserted).
+        let _ = ctx.handle.control_command("sd eject").await;
+        if let Err(e) = ctx.handle.control_command(&format!("sd insert {spec}")).await {
+            warn!(
+                session_id = %ctx.session_id,
+                spec = %spec,
+                "live sd insert failed: {e}"
+            );
+        }
     }
 
     /// Stop a single session (explicit or active) and abort its UI / runner tasks cleanly.
     pub async fn stop_session(&self, session_id: Option<&str>) -> Result<String> {
         let entry = {
             let mut guard = self.state.lock().unwrap();
-            let target_id = match session_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let target_id = match session_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("active"))
+            {
                 Some(id) => id.to_string(),
                 None => guard
                     .active_session

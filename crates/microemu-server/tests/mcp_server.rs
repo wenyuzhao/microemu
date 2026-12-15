@@ -3,7 +3,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use microemu_config::{load_board_file, parse_board_toml, validate_board};
 use microemu_core::CpuBackendRegistry;
 use microemu_machine::Machine;
-use microemu_mcp::{
+use microemu_server::{
     McpServer, McpServerConfig, SKILL_MD, serve_http_on_listener, serve_stdio_io,
 };
 use serde_json::{Value, json};
@@ -52,6 +52,7 @@ async fn stdio_protocol_tools_resources_prompts_and_offline_session() {
         boards_dir: workspace_boards_dir(),
         esp_emu_bin: PathBuf::from("esp-emu"),
         default_ui_addr: None,
+        uploads_dir: None,
     }));
 
     let attached_id = server
@@ -61,7 +62,7 @@ async fn stdio_protocol_tools_resources_prompts_and_offline_session() {
     assert_eq!(attached_id, "offline-watch");
 
     let tmp_dir = std::env::temp_dir().join(format!(
-        "microemu-mcp-stdio-test-{}",
+        "microemu-server-stdio-test-{}",
         std::process::id()
     ));
     let saved_board_path = tmp_dir.join("validated-board.toml");
@@ -335,7 +336,7 @@ address = 0x68
 
     // 3. tools/list
     let tools = by_id(3)["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 20);
+    assert_eq!(tools.len(), 24);
     let tool_names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     for expected in [
         "get_skill",
@@ -358,6 +359,10 @@ address = 0x68
         "touch",
         "button",
         "send_peripheral_command",
+        "sd_list_files",
+        "sd_read_file",
+        "sd_write_file",
+        "sd_delete_file",
     ] {
         assert!(tool_names.contains(&expected), "missing tool {expected}");
     }
@@ -553,6 +558,7 @@ async fn http_streamable_legacy_sse_health_and_skill_endpoints() {
         boards_dir: workspace_boards_dir(),
         esp_emu_bin: PathBuf::from("esp-emu"),
         default_ui_addr: None,
+        uploads_dir: None,
     }));
     server
         .attach_offline_session(Some("http-watch".to_string()), build_offline_stopwatch())
@@ -570,7 +576,7 @@ async fn http_streamable_legacy_sse_health_and_skill_endpoints() {
     assert_eq!(health.status, 200);
     let hval: Value = serde_json::from_slice(&health.body).unwrap();
     assert_eq!(hval["status"], "ok");
-    assert_eq!(hval["service"], "microemu-mcp");
+    assert_eq!(hval["service"], "microemu-server");
     assert_eq!(hval["session_count"], 1);
 
     // 2. GET /skill and GET /SKILL.md
@@ -876,6 +882,7 @@ async fn monotonic_uart_cursor_across_wrap_and_wait_for_uart_next_line() {
         boards_dir: workspace_boards_dir(),
         esp_emu_bin: PathBuf::from("esp-emu"),
         default_ui_addr: None,
+        uploads_dir: None,
     }));
 
     let machine = build_offline_stopwatch();
@@ -1000,6 +1007,7 @@ async fn jsonrpc_missing_method_and_response_objects_and_duplicate_session_id() 
         boards_dir: workspace_boards_dir(),
         esp_emu_bin: PathBuf::from("esp-emu"),
         default_ui_addr: None,
+        uploads_dir: None,
     });
 
     // Empty object `{}` -> JSON-RPC -32600 Invalid Request with id=null.
@@ -1090,6 +1098,7 @@ async fn get_crash_report_resymbolize_and_session_summary_crash_fields() {
         boards_dir: workspace_boards_dir(),
         esp_emu_bin: PathBuf::from("esp-emu"),
         default_ui_addr: None,
+        uploads_dir: None,
     }));
 
     let machine = build_offline_stopwatch();
@@ -1220,4 +1229,179 @@ async fn get_crash_report_resymbolize_and_session_summary_crash_fields() {
         "esp-emu: panic intercepted on core 0"
     );
     assert!(b4["last_crash"].is_object());
+}
+
+
+#[tokio::test]
+async fn mcp_sd_card_tools_on_offline_session() {
+    let tmp_uploads = std::env::temp_dir().join(format!(
+        "microemu-server-sd-tools-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_uploads);
+
+    let server = Arc::new(McpServer::new(McpServerConfig {
+        boards_dir: workspace_boards_dir(),
+        esp_emu_bin: PathBuf::from("esp-emu"),
+        default_ui_addr: None,
+        uploads_dir: Some(tmp_uploads.clone()),
+    }));
+
+    server
+        .attach_offline_session(Some("sd-watch".to_string()), build_offline_stopwatch())
+        .await
+        .expect("attach offline stopwatch");
+
+    // 1. Before any write, sd_list_files reports attached: false cleanly.
+    let r1 = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "sd_list_files",
+                "arguments": { "session_id": "sd-watch" }
+            }
+        }))
+        .await
+        .expect("reply 1");
+    assert!(r1["result"]["isError"].is_null());
+    let b1: Value = serde_json::from_str(r1["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(b1["attached"], false);
+    assert_eq!(b1["entries"].as_array().unwrap().len(), 0);
+
+    // 2. sd_write_file auto-creates & attaches a 64 MiB FAT32 SD image and writes UTF-8 text.
+    let r2 = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "sd_write_file",
+                "arguments": {
+                    "path": "/notes/hello.txt",
+                    "content": "hello microemu sd!"
+                }
+            }
+        }))
+        .await
+        .expect("reply 2");
+    assert!(r2["result"]["isError"].is_null(), "err: {r2}");
+    let b2: Value = serde_json::from_str(r2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(b2["ok"], true);
+    assert_eq!(b2["size"], 18);
+    assert!(b2["sd_image"].as_str().is_some());
+    assert!(b2["sd_upload_id"].as_str().is_some());
+
+    // 3. sd_write_file with base64 binary payload.
+    let raw_bin = [0x00u8, 0xff, 0x80, 0xfe, 0x42];
+    let r3 = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "sd_write_file",
+                "arguments": {
+                    "path": "/bin/raw.dat",
+                    "content": BASE64_STANDARD.encode(raw_bin),
+                    "encoding": "base64"
+                }
+            }
+        }))
+        .await
+        .expect("reply 3");
+    assert!(r3["result"]["isError"].is_null(), "err: {r3}");
+
+    // 4. sd_list_files recursive lists directories and both files.
+    let r4 = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "sd_list_files",
+                "arguments": { "path": "/", "recursive": true }
+            }
+        }))
+        .await
+        .expect("reply 4");
+    let b4: Value = serde_json::from_str(r4["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(b4["attached"], true);
+    let paths: Vec<&str> = b4["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["path"].as_str().unwrap())
+        .collect();
+    assert!(paths.contains(&"/notes/hello.txt"), "entries: {paths:?}");
+    assert!(paths.contains(&"/bin/raw.dat"), "entries: {paths:?}");
+
+    // 5. sd_read_file auto-detects utf8 vs base64.
+    let r5 = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "sd_read_file",
+                "arguments": { "path": "/notes/hello.txt" }
+            }
+        }))
+        .await
+        .expect("reply 5");
+    let b5: Value = serde_json::from_str(r5["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(b5["encoding"], "utf8");
+    assert_eq!(b5["content"], "hello microemu sd!");
+
+    let r6 = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "sd_read_file",
+                "arguments": { "path": "/bin/raw.dat" }
+            }
+        }))
+        .await
+        .expect("reply 6");
+    let b6: Value = serde_json::from_str(r6["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(b6["encoding"], "base64");
+    assert_eq!(
+        BASE64_STANDARD.decode(b6["content"].as_str().unwrap()).unwrap(),
+        raw_bin
+    );
+
+    // 6. sd_delete_file removes /notes/hello.txt.
+    let r7 = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "sd_delete_file",
+                "arguments": { "path": "/notes/hello.txt" }
+            }
+        }))
+        .await
+        .expect("reply 7");
+    assert!(r7["result"]["isError"].is_null(), "err: {r7}");
+
+    let r8 = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "sd_list_files",
+                "arguments": { "path": "/notes" }
+            }
+        }))
+        .await
+        .expect("reply 8");
+    let b8: Value = serde_json::from_str(r8["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(b8["entries"].as_array().unwrap().is_empty());
+
+    let _ = std::fs::remove_dir_all(&tmp_uploads);
 }

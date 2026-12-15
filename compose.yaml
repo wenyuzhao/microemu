@@ -1,7 +1,9 @@
-# Launch the microemu HTTP MCP server with Docker Compose:
+# Launch the unified microemu server (Web UI workbench, REST API, and HTTP MCP) with Docker Compose:
 #   docker compose up --build -d
 #
 # Endpoints:
+#   - Web UI workbench:    http://127.0.0.1:8090/
+#   - REST API:            http://127.0.0.1:8090/api
 #   - Streamable HTTP MCP: http://127.0.0.1:8090/mcp
 #   - Health check:        http://127.0.0.1:8090/health
 #
@@ -9,13 +11,13 @@
 #   MICROEMU_WORKSPACE=/path/to/project docker compose up --build -d
 
 services:
-  microemu-mcp:
+  microemu:
     build: .
-    command: ["mcp", "--transport", "http", "--bind", "0.0.0.0:8090", "--path", "/mcp"]
+    command: ["serve", "--transport", "http", "--bind", "0.0.0.0:8090", "--mcp-path", "/mcp", "--uploads-dir", "/tmp/microemu-uploads"]
     ports:
-      # HTTP MCP endpoint: http://127.0.0.1:8090/mcp
-      - "${MICROEMU_MCP_PORT:-8090}:8090"
-      # Optional Web UI when a session is launched with ui_addr: "0.0.0.0:8080"
+      # Web UI (http://127.0.0.1:8090/), REST API (/api), and HTTP MCP (http://127.0.0.1:8090/mcp)
+      - "${MICROEMU_PORT:-8090}:8090"
+      # Optional standalone per-session Web UI when a session is launched with ui_addr: "0.0.0.0:8080"
       - "${MICROEMU_UI_PORT:-8080}:8080"
     environment:
       - MICROEMU_BOARDS_DIR=/app/boards

@@ -37,4 +37,4 @@ ENV MICROEMU_BOARDS_DIR=/app/boards \
 EXPOSE 8090 8080
 
 ENTRYPOINT ["microemu"]
-CMD ["mcp", "--transport", "http", "--bind", "0.0.0.0:8090", "--path", "/mcp"]
+CMD ["serve", "--transport", "http", "--bind", "0.0.0.0:8090", "--mcp-path", "/mcp", "--uploads-dir", "/tmp/microemu-uploads"]
