@@ -4,7 +4,7 @@ use microemu_config::{load_board_file, parse_board_toml, validate_board};
 use microemu_core::CpuBackendRegistry;
 use microemu_machine::Machine;
 use microemu_server::{
-    McpServer, McpServerConfig, SKILL_MD, serve_http_on_listener, serve_stdio_io,
+    McpServer, McpServerConfig, SKILL_MD, serve_http_on_listener, serve_mcp_http_on_listener, serve_stdio_io,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -1404,4 +1404,77 @@ async fn mcp_sd_card_tools_on_offline_session() {
     assert!(b8["entries"].as_array().unwrap().is_empty());
 
     let _ = std::fs::remove_dir_all(&tmp_uploads);
+}
+
+
+#[tokio::test]
+async fn mcp_only_http_router_omits_webui_and_rest_api() {
+    let server = Arc::new(McpServer::new(McpServerConfig {
+        boards_dir: workspace_boards_dir(),
+        esp_emu_bin: PathBuf::from("esp-emu"),
+        default_ui_addr: None,
+        uploads_dir: None,
+    }));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("local_addr");
+
+    let srv = Arc::clone(&server);
+    let task = tokio::spawn(async move {
+        let _ = serve_mcp_http_on_listener(listener, srv, "/mcp").await;
+    });
+
+    // /health returns mode == "mcp"
+    let health = http_request(addr, "GET", "/health", &[], &[]).await;
+    assert_eq!(health.status, 200);
+    let hval: Value = serde_json::from_slice(&health.body).expect("health json");
+    assert_eq!(hval["mode"], "mcp");
+    assert_eq!(hval["service"], "microemu-server");
+
+    // /skill and /mcp work
+    let skill = http_request(addr, "GET", "/skill", &[], &[]).await;
+    assert_eq!(skill.status, 200);
+    assert_eq!(String::from_utf8(skill.body).unwrap(), SKILL_MD);
+
+    let init_req = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": { "name": "mcp-only-test", "version": "1.0" }
+        }
+    }))
+    .unwrap();
+    let mcp_resp = http_request(
+        addr,
+        "POST",
+        "/mcp",
+        &[("Content-Type", "application/json")],
+        &init_req,
+    )
+    .await;
+    assert_eq!(mcp_resp.status, 200);
+    let resp: Value = serde_json::from_slice(&mcp_resp.body).unwrap();
+    assert_eq!(resp["result"]["protocolVersion"], "2025-03-26");
+
+    // Web UI and REST API endpoints MUST NOT exist on MCP-only router (404)
+    for forbidden in [
+        "/",
+        "/static/esp_flasher.js",
+        "/api/boards",
+        "/api/sessions",
+        "/api/uploads",
+        "/api/skill",
+    ] {
+        let r = http_request(addr, "GET", forbidden, &[], &[]).await;
+        assert_eq!(
+            r.status, 404,
+            "expected 404 on MCP-only router for {forbidden}, got {}",
+            r.status
+        );
+    }
+
+    task.abort();
 }

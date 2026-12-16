@@ -15,6 +15,7 @@ pub use session::{
 };
 pub use skill::{SERVER_INSTRUCTIONS, SKILL_MD, export_skill, get_skill_section};
 pub use transport::{
-    build_http_router, serve_http, serve_http_on_listener, serve_stdio, serve_stdio_io,
+    build_http_router, build_mcp_http_router, serve_http, serve_http_on_listener, serve_mcp_http,
+    serve_mcp_http_on_listener, serve_stdio, serve_stdio_io,
 };
 pub use uploads::{ArtifactKind, ArtifactRecord, ArtifactStore};

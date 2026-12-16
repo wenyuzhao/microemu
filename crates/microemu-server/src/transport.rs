@@ -69,6 +69,7 @@ where
 
 struct HttpState {
     server: Arc<McpServer>,
+    mode: &'static str,
     mcp_path: String,
     session_counter: AtomicU64,
     http_sessions: StdMutex<HashSet<String>>,
@@ -98,25 +99,22 @@ fn normalize_mcp_path(mcp_path: &str) -> String {
     }
 }
 
-/// Build the Axum router serving:
-/// - Embedded Web UI workbench (`GET /`, `GET /static/esp_flasher.js`)
-/// - Full REST API, artifact uploads, virtual FAT32 SD card endpoints, crash analyzer & per-session WebSockets (`/api/...`)
-/// - Streamable HTTP MCP endpoint at `mcp_path` (`POST`, `GET`, `DELETE`)
-/// - Legacy HTTP+SSE compatibility (`GET /sse`, `POST /messages?sessionId=<id>`)
-/// - Health check (`GET /health`)
-/// - Shipped Agent Skill (`GET /skill`, `GET /SKILL.md`, `GET /api/skill`)
-pub fn build_http_router(server: Arc<McpServer>, mcp_path: &str) -> Router {
+fn build_mcp_router_inner(
+    server: Arc<McpServer>,
+    mcp_path: &str,
+    mode: &'static str,
+) -> Router {
     let normalized_path = normalize_mcp_path(mcp_path);
-    let rest_router = crate::rest::build_rest_router(Arc::clone(&server));
     let state = Arc::new(HttpState {
         server,
+        mode,
         mcp_path: normalized_path.clone(),
         session_counter: AtomicU64::new(0),
         http_sessions: StdMutex::new(HashSet::new()),
         sse_senders: StdMutex::new(HashMap::new()),
     });
 
-    let mcp_router = Router::new()
+    Router::new()
         .route(
             &normalized_path,
             post(mcp_http_post)
@@ -128,9 +126,54 @@ pub fn build_http_router(server: Arc<McpServer>, mcp_path: &str) -> Router {
         .route("/health", get(health_handler))
         .route("/skill", get(skill_handler))
         .route("/SKILL.md", get(skill_handler))
-        .with_state(state);
+        .with_state(state)
+}
 
-    mcp_router.merge(rest_router)
+/// Build the MCP-only Axum router (NO Web UI and NO REST API):
+/// - Streamable HTTP MCP endpoint at `mcp_path` (`POST`, `GET`, `DELETE`)
+/// - Legacy HTTP+SSE compatibility (`GET /sse`, `POST /messages?sessionId=<id>`)
+/// - Health check (`GET /health`)
+/// - Shipped Agent Skill (`GET /skill`, `GET /SKILL.md`)
+pub fn build_mcp_http_router(server: Arc<McpServer>, mcp_path: &str) -> Router {
+    build_mcp_router_inner(server, mcp_path, "mcp")
+}
+
+/// Build the unified `serve` Axum router serving:
+/// - Embedded Web UI workbench (`GET /`, `GET /static/esp_flasher.js`)
+/// - Full REST API, artifact uploads, virtual FAT32 SD card endpoints, crash analyzer & per-session WebSockets (`/api/...`)
+/// - Streamable HTTP MCP endpoint at `mcp_path` (`POST`, `GET`, `DELETE`)
+/// - Legacy HTTP+SSE compatibility (`GET /sse`, `POST /messages?sessionId=<id>`)
+/// - Health check (`GET /health`)
+/// - Shipped Agent Skill (`GET /skill`, `GET /SKILL.md`, `GET /api/skill`)
+pub fn build_http_router(server: Arc<McpServer>, mcp_path: &str) -> Router {
+    let rest_router = crate::rest::build_rest_router(Arc::clone(&server));
+    build_mcp_router_inner(server, mcp_path, "serve").merge(rest_router)
+}
+
+/// Serve the MCP-only HTTP router (no Web UI / REST API) on an already-bound `TcpListener`.
+pub async fn serve_mcp_http_on_listener(
+    listener: TcpListener,
+    server: Arc<McpServer>,
+    mcp_path: &str,
+) -> Result<()> {
+    let normalized = normalize_mcp_path(mcp_path);
+    let app = build_mcp_http_router(server, &normalized);
+    if let Ok(addr) = listener.local_addr() {
+        info!("microemu MCP server listening (HTTP, MCP-only):");
+        info!("  MCP:    http://{addr}{normalized} (legacy SSE: /sse, skill: /skill, health: /health)");
+    }
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+/// Bind `bind_addr` and serve the MCP-only HTTP router (no Web UI / REST API).
+pub async fn serve_mcp_http(
+    bind_addr: &str,
+    server: Arc<McpServer>,
+    mcp_path: &str,
+) -> Result<()> {
+    let listener = TcpListener::bind(bind_addr).await?;
+    serve_mcp_http_on_listener(listener, server, mcp_path).await
 }
 
 /// Serve the unified Web UI + REST API + MCP HTTP router on an already-bound `TcpListener`.
@@ -151,7 +194,7 @@ pub async fn serve_http_on_listener(
     Ok(())
 }
 
-/// Bind `bind_addr` and serve the MCP HTTP router.
+/// Bind `bind_addr` and serve the unified Web UI + REST API + MCP HTTP router.
 pub async fn serve_http(bind_addr: &str, server: Arc<McpServer>, mcp_path: &str) -> Result<()> {
     let listener = TcpListener::bind(bind_addr).await?;
     serve_http_on_listener(listener, server, mcp_path).await
@@ -388,6 +431,7 @@ async fn health_handler(State(state): State<Arc<HttpState>>) -> impl IntoRespons
         Json(json!({
             "status": "ok",
             "service": "microemu-server",
+            "mode": state.mode,
             "version": env!("CARGO_PKG_VERSION"),
             "mcp_path": state.mcp_path,
             "active_session": active,

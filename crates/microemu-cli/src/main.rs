@@ -4,7 +4,7 @@ use microemu_config::{BoardConfig, discover_boards, load_board_file, validate_bo
 use microemu_core::CpuBackendRegistry;
 use microemu_machine::{Machine, MachineLaunchOptions};
 use microemu_server::{
-    McpServer, McpServerConfig, SKILL_MD, export_skill, serve_http, serve_stdio,
+    McpServer, McpServerConfig, SKILL_MD, export_skill, serve_http, serve_mcp_http, serve_stdio,
 };
 use microemu_ui::serve_ui;
 use std::path::{Path, PathBuf};
@@ -102,25 +102,33 @@ enum Commands {
         #[arg(last = true)]
         extra_args: Vec<String>,
     },
-    /// Start the unified microemu server (Web UI workbench, REST API, and MCP) or export the shipped Agent Skill.
-    #[command(alias = "mcp")]
+    /// Start the unified HTTP server (Web UI workbench, REST API, and Streamable HTTP/SSE MCP at `/mcp`).
     Serve {
-        /// Transport mode (`http` for Web UI + REST API + Streamable HTTP/SSE MCP, `stdio` for local MCP clients).
-        #[arg(short, long, value_enum, default_value_t = McpTransport::Http)]
-        transport: McpTransport,
-        /// Bind address when `--transport http` is selected.
+        /// HTTP bind address for Web UI (`/`), REST API (`/api`), and HTTP MCP (`/mcp`).
         #[arg(long, default_value = "127.0.0.1:8090")]
         bind: String,
-        /// Streamable HTTP MCP endpoint path when `--transport http` is selected.
-        #[arg(long, alias = "path", default_value = "/mcp")]
-        mcp_path: String,
         /// Directory for uploaded artifacts, saved board TOMLs, and virtual FAT32 SD images.
         #[arg(long, value_name = "PATH")]
         uploads_dir: Option<PathBuf>,
         /// Default path to the `esp-emu` binary.
         #[arg(long, default_value = "esp-emu")]
         esp_emu: PathBuf,
-        /// Default per-session Web UI bind address for sessions launched via MCP (`none` to disable).
+        /// Default per-session standalone Web UI bind address (`none` to disable).
+        #[arg(long, default_value = "none")]
+        ui: String,
+    },
+    /// Start an MCP-only server (`stdio` or `http` at `/mcp`, without Web UI or REST API), or export the shipped Agent Skill.
+    Mcp {
+        /// MCP transport mode (`stdio` for local MCP clients, `http` for MCP-only Streamable HTTP/SSE at `/mcp`).
+        #[arg(short, long, value_enum, default_value_t = McpTransport::Stdio)]
+        transport: McpTransport,
+        /// HTTP bind address when `--transport http` is selected.
+        #[arg(long, default_value = "127.0.0.1:8090")]
+        bind: String,
+        /// Default path to the `esp-emu` binary.
+        #[arg(long, default_value = "esp-emu")]
+        esp_emu: PathBuf,
+        /// Default per-session standalone Web UI bind address (`none` to disable).
         #[arg(long, default_value = "none")]
         ui: String,
         /// Print the shipped Agent Skill (`SKILL.md`) to stdout and exit.
@@ -182,12 +190,13 @@ fn init_tracing(stderr_only: bool) {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    // Parse CLI arguments BEFORE initializing tracing so `serve --transport stdio`
+    // Parse CLI arguments BEFORE initializing tracing so `mcp --transport stdio`
     // and `--print-skill` never emit log lines onto stdout.
     let cli = Cli::parse();
 
     match &cli.command {
-        Commands::Serve {
+        Commands::Serve { .. } => init_tracing(true),
+        Commands::Mcp {
             print_skill,
             export_skill: export_dir,
             ..
@@ -354,10 +363,39 @@ async fn main() -> Result<()> {
             run_result?;
         }
         Commands::Serve {
+            bind,
+            uploads_dir,
+            esp_emu,
+            ui,
+        } => {
+            let default_ui_addr = if ui.eq_ignore_ascii_case("none") || ui.trim().is_empty() {
+                None
+            } else {
+                Some(ui)
+            };
+
+            let server = Arc::new(McpServer::new(McpServerConfig {
+                boards_dir,
+                esp_emu_bin: resolve_esp_emu_bin(&esp_emu),
+                default_ui_addr,
+                uploads_dir,
+            }));
+
+            let serve_server = Arc::clone(&server);
+            tokio::select! {
+                res = serve_http(&bind, serve_server, "/mcp") => {
+                    server.shutdown().await;
+                    res?;
+                }
+                _ = tokio::signal::ctrl_c() => {
+                    info!("received Ctrl-C, shutting down microemu HTTP server and active sessions...");
+                    server.shutdown().await;
+                }
+            }
+        }
+        Commands::Mcp {
             transport,
             bind,
-            mcp_path,
-            uploads_dir,
             esp_emu,
             ui,
             print_skill,
@@ -383,14 +421,14 @@ async fn main() -> Result<()> {
                 boards_dir,
                 esp_emu_bin: resolve_esp_emu_bin(&esp_emu),
                 default_ui_addr,
-                uploads_dir,
+                uploads_dir: None,
             }));
 
             match transport {
                 McpTransport::Stdio => {
-                    let serve_server = Arc::clone(&server);
+                    let mcp_server = Arc::clone(&server);
                     tokio::select! {
-                        res = serve_stdio(serve_server) => {
+                        res = serve_stdio(mcp_server) => {
                             server.shutdown().await;
                             res?;
                         }
@@ -401,14 +439,14 @@ async fn main() -> Result<()> {
                     }
                 }
                 McpTransport::Http => {
-                    let serve_server = Arc::clone(&server);
+                    let mcp_server = Arc::clone(&server);
                     tokio::select! {
-                        res = serve_http(&bind, serve_server, &mcp_path) => {
+                        res = serve_mcp_http(&bind, mcp_server, "/mcp") => {
                             server.shutdown().await;
                             res?;
                         }
                         _ = tokio::signal::ctrl_c() => {
-                            info!("received Ctrl-C, shutting down microemu HTTP server and active sessions...");
+                            info!("received Ctrl-C, shutting down MCP HTTP server and active sessions...");
                             server.shutdown().await;
                         }
                     }

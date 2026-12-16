@@ -71,26 +71,31 @@ microemu
    cargo test --workspace
    ```
 
-## `microemu serve`: Web UI, REST API & MCP Server
+## `microemu serve` & `microemu mcp`
 
-`microemu serve` exposes the full emulator workbench, an equivalent REST API, and an integrated [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server + Agent Skill (`SKILL.md`):
-
-- **Unified HTTP server (default):**
+- **`microemu serve`** — Unified HTTP server exposing the **Web UI workbench**, **equivalent REST API**, and **HTTP MCP**:
   ```sh
-  microemu serve --bind 127.0.0.1:8090 --mcp-path /mcp --uploads-dir /tmp/microemu-uploads
+  microemu serve --bind 127.0.0.1:8090 --uploads-dir /tmp/microemu-uploads
   ```
   - Web UI workbench: `http://127.0.0.1:8090/`
   - REST API: `http://127.0.0.1:8090/api` (`/api/boards`, `/api/cpus`, `/api/uploads`, `/api/sd/images`, `/api/sessions/{id}/...`, `/api/crash/analyze`, `/api/skill`)
   - Streamable HTTP MCP: `http://127.0.0.1:8090/mcp` (legacy SSE at `/sse` + `/messages`, health at `/health`, skill at `/skill`)
-- **Local stdio MCP transport (for Claude Desktop / Cursor / Windsurf / CLI MCP clients):**
-  ```sh
-  microemu serve --transport stdio
-  ```
-- **Print or export the shipped Agent Skill (`SKILL.md`):**
-  ```sh
-  microemu serve --print-skill
-  microemu serve --export-skill ~/.agents/skills/microemu
-  ```
+
+- **`microemu mcp`** — Pure [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server + Agent Skill (`SKILL.md`) **without Web UI or REST API**:
+  - **Local `stdio` transport (default, for Claude Desktop / Cursor / Windsurf / CLI MCP clients):**
+    ```sh
+    microemu mcp
+    # or explicitly: microemu mcp --transport stdio
+    ```
+  - **MCP-only HTTP transport (Streamable HTTP `/mcp` + legacy SSE `/sse`, no `/` Web UI or `/api/*`):**
+    ```sh
+    microemu mcp --transport http --bind 127.0.0.1:8090
+    ```
+  - **Print or export the shipped Agent Skill (`SKILL.md`):**
+    ```sh
+    microemu mcp --print-skill
+    microemu mcp --export-skill ~/.agents/skills/microemu
+    ```
 
 ### Docker Compose
 
