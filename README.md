@@ -8,12 +8,12 @@ Modular, full-machine ESP32 emulator built on [`espressif/esp-emulator`](https:/
 
 | Board ID | Device | SoC |
 |---|---|---|
-| `m5-papers3` | [M5Stack PaperS3](https://docs.m5stack.com/en/core/PaperS3) | `esp32s3` |
-| `m5-papermono` | [M5Stack PaperMono](https://docs.m5stack.com/en/core/PaperMono) | `esp32s3` |
-| `m5-papercolor` | [M5Stack PaperColor](https://docs.m5stack.com/en/core/PaperColor) | `esp32s3` |
-| `m5-stackchan` | [M5Stack Stack-Chan](https://docs.m5stack.com/en/StackChan) | `esp32s3` |
-| `m5-stopwatch` | [M5Stack StopWatch](https://docs.m5stack.com/en/core/StopWatch) | `esp32s3` |
-| `eegoread-a4` | [EEGOREAD A4](https://www.eegoread.com/products/eegoread-a4) | `esp32s3` |
+| [`m5-papers3`](boards/m5-papers3.toml) | [M5Stack PaperS3](https://docs.m5stack.com/en/core/PaperS3) | `esp32s3` |
+| [`m5-papermono`](boards/m5-papermono.toml) | [M5Stack PaperMono](https://docs.m5stack.com/en/core/PaperMono) | `esp32s3` |
+| [`m5-papercolor`](boards/m5-papercolor.toml) | [M5Stack PaperColor](https://docs.m5stack.com/en/core/PaperColor) | `esp32s3` |
+| [`m5-stackchan`](boards/m5-stackchan.toml) | [M5Stack Stack-Chan](https://docs.m5stack.com/en/StackChan) | `esp32s3` |
+| [`m5-stopwatch`](boards/m5-stopwatch.toml) | [M5Stack StopWatch](https://docs.m5stack.com/en/core/StopWatch) | `esp32s3` |
+| [`eegoread-a4`](boards/eegoread-a4.toml) | [EEGOREAD A4](https://www.eegoread.com/products/eegoread-a4) | `esp32s3` |
 
 ## Quick Start
 
