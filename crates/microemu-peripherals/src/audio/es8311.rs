@@ -104,13 +104,35 @@ impl Peripheral for Es8311 {
 
     fn tick(&mut self, sim_time_ns: u64, actions: &mut Vec<PeripheralAction>) {
         if let Some(din) = self.data_in
+            && self.powered
             && self.i2s_rx_active
             && !self.mic_buf.is_empty()
-            && sim_time_ns.saturating_sub(self.last_mic_push_ns) >= 10_000_000
+            && (self.last_mic_push_ns == 0
+                || sim_time_ns.saturating_sub(self.last_mic_push_ns) >= 10_000_000)
         {
+            let sr = if self.mic_buf.format.sample_rate_hz == 0 {
+                16_000
+            } else {
+                self.mic_buf.format.sample_rate_hz
+            };
+            let samples = if self.last_mic_push_ns == 0 {
+                (sr / 100).max(160) as usize
+            } else {
+                let elapsed_ns = sim_time_ns.saturating_sub(self.last_mic_push_ns);
+                let due = ((elapsed_ns as u128 * sr as u128) / 1_000_000_000) as usize;
+                due.max((sr / 100).max(160) as usize)
+                    .min((sr / 5).max(3200) as usize)
+            };
             self.last_mic_push_ns = sim_time_ns;
-            let samples = (self.mic_buf.format.sample_rate_hz / 100).max(160) as usize;
-            let pcm_bytes = self.mic_buf.drain_le_bytes(samples);
+            let mut pcm_bytes = self.mic_buf.drain_le_bytes(samples);
+            if self.mic_buf.format.channels == 2 {
+                let mut stereo = Vec::with_capacity(pcm_bytes.len() * 2);
+                for frame in pcm_bytes.as_chunks::<2>().0 {
+                    stereo.extend_from_slice(frame);
+                    stereo.extend_from_slice(frame);
+                }
+                pcm_bytes = stereo;
+            }
             if !pcm_bytes.is_empty() {
                 actions.push(PeripheralAction::I2sIn {
                     data_in_pin: din,
@@ -156,10 +178,19 @@ impl Peripheral for Es8311 {
             self.speaker_buf.format.channels = channels;
         }
         if Some(data_pin) == self.data_in {
-            self.mic_buf.format.sample_rate_hz = sample_rate_hz;
-            self.mic_buf.format.bits_per_sample = bits_per_sample;
-            self.mic_buf.format.channels = channels;
+            if sample_rate_hz > 0 {
+                self.mic_buf.format.sample_rate_hz = sample_rate_hz;
+            }
+            if bits_per_sample > 0 {
+                self.mic_buf.format.bits_per_sample = bits_per_sample;
+            }
+            if channels > 0 {
+                self.mic_buf.format.channels = channels;
+            }
             self.i2s_rx_active = active;
+            if active {
+                self.last_mic_push_ns = 0;
+            }
         }
     }
 
@@ -215,7 +246,12 @@ impl Peripheral for Es8311 {
             duration_ms,
         } = cmd
         {
-            let pcm = synth_sine_pcm(freq_hz, self.mic_buf.format.sample_rate_hz, duration_ms);
+            let sr = if self.mic_buf.format.sample_rate_hz == 0 {
+                16_000
+            } else {
+                self.mic_buf.format.sample_rate_hz
+            };
+            let pcm = synth_sine_pcm(freq_hz, sr, duration_ms);
             self.mic_buf.push_samples(&pcm);
         }
     }
@@ -233,6 +269,8 @@ impl Peripheral for Es8311 {
                 "speaker_rms": self.speaker_buf.rms_level(),
                 "speaker_samples": self.speaker_buf.total_samples_written,
                 "sample_rate_hz": self.speaker_buf.format.sample_rate_hz,
+                "i2s_rx_active": self.i2s_rx_active,
+                "queued_mic_samples": self.mic_buf.len(),
             }),
         }
     }

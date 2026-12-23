@@ -1,11 +1,14 @@
 use super::synth_sine_pcm;
 use microemu_core::{
-    AudioBuffer, BusClaims, HostCommand, I2sClaimSpec, Peripheral, PeripheralAction,
+    AudioBuffer, BusClaims, GpioClaimSpec, HostCommand, I2sClaimSpec, Peripheral, PeripheralAction,
     PeripheralInfo, PeripheralSnapshot, PinRef,
 };
 use serde_json::json;
 
-/// Digital PDM Microphone on I2S (used in M5PaperMono with M5IOE1 pin 12 enable).
+const DEFAULT_SAMPLE_RATE_HZ: u32 = 16_000;
+
+/// Digital PDM Microphone on I2S (used in M5PaperMono with M5IOE1 pin 12 enable
+/// and Seeed reTerminal Sticky with MCU GPIO 38 enable).
 pub struct PdmMic {
     id: String,
     data_in: Option<u8>,
@@ -18,14 +21,23 @@ pub struct PdmMic {
 
 impl PdmMic {
     pub fn new(id: String, data_in: Option<u8>, power: Option<PinRef>) -> Self {
+        let powered = !matches!(power, Some(PinRef::Expander { .. }));
         Self {
             id,
             data_in,
             power,
-            powered: false,
+            powered,
             active: false,
             mic_buf: AudioBuffer::new(32_000),
             last_push_ns: 0,
+        }
+    }
+
+    fn effective_sample_rate(&self) -> u32 {
+        if self.mic_buf.format.sample_rate_hz == 0 {
+            DEFAULT_SAMPLE_RATE_HZ
+        } else {
+            self.mic_buf.format.sample_rate_hz
         }
     }
 }
@@ -41,9 +53,14 @@ impl Peripheral for PdmMic {
     }
 
     fn claims(&self) -> BusClaims {
+        let mut gpio = GpioClaimSpec::default();
         let mut virtual_inputs = Vec::new();
-        if let Some(PinRef::Expander { device, pin }) = &self.power {
-            virtual_inputs.push((device.clone(), *pin));
+        match &self.power {
+            Some(PinRef::Mcu(p)) => gpio.watch_pins.push(*p),
+            Some(PinRef::Expander { device, pin }) => {
+                virtual_inputs.push((device.clone(), *pin));
+            }
+            None => {}
         }
         let mut i2s = Vec::new();
         if self.data_in.is_some() {
@@ -54,6 +71,7 @@ impl Peripheral for PdmMic {
         }
         BusClaims {
             i2s,
+            gpio,
             virtual_inputs,
             ..Default::default()
         }
@@ -64,11 +82,20 @@ impl Peripheral for PdmMic {
             && self.powered
             && self.active
             && !self.mic_buf.is_empty()
-            && sim_time_ns.saturating_sub(self.last_push_ns) >= 10_000_000
+            && (self.last_push_ns == 0
+                || sim_time_ns.saturating_sub(self.last_push_ns) >= 10_000_000)
         {
+            let sr = self.effective_sample_rate();
+            let chunk_samples = if self.last_push_ns == 0 {
+                (sr / 100).max(160) as usize
+            } else {
+                let elapsed_ns = sim_time_ns.saturating_sub(self.last_push_ns);
+                let due = ((elapsed_ns as u128 * sr as u128) / 1_000_000_000) as usize;
+                due.max((sr / 100).max(160) as usize)
+                    .min((sr / 5).max(3200) as usize)
+            };
             self.last_push_ns = sim_time_ns;
-            let samples = (self.mic_buf.format.sample_rate_hz / 100).max(160) as usize;
-            let pcm_bytes = self.mic_buf.drain_le_bytes(samples);
+            let pcm_bytes = self.mic_buf.drain_le_bytes(chunk_samples);
             if !pcm_bytes.is_empty() {
                 actions.push(PeripheralAction::I2sIn {
                     data_in_pin: din,
@@ -87,10 +114,31 @@ impl Peripheral for PdmMic {
         channels: u8,
         active: bool,
     ) {
-        self.mic_buf.format.sample_rate_hz = sample_rate_hz;
-        self.mic_buf.format.bits_per_sample = bits_per_sample;
-        self.mic_buf.format.channels = channels;
+        if sample_rate_hz > 0 {
+            self.mic_buf.format.sample_rate_hz = sample_rate_hz;
+        }
+        if bits_per_sample > 0 {
+            self.mic_buf.format.bits_per_sample = bits_per_sample;
+        }
+        if channels > 0 {
+            self.mic_buf.format.channels = channels;
+        }
         self.active = active;
+        if active {
+            self.last_push_ns = 0;
+        }
+    }
+
+    fn on_gpio(
+        &mut self,
+        pin: u8,
+        high: bool,
+        _sim_time_ns: u64,
+        _actions: &mut Vec<PeripheralAction>,
+    ) {
+        if self.power == Some(PinRef::Mcu(pin)) {
+            self.powered = high;
+        }
     }
 
     fn on_virtual_pin(
@@ -117,7 +165,7 @@ impl Peripheral for PdmMic {
             duration_ms,
         } = cmd
         {
-            let pcm = synth_sine_pcm(freq_hz, self.mic_buf.format.sample_rate_hz, duration_ms);
+            let pcm = synth_sine_pcm(freq_hz, self.effective_sample_rate(), duration_ms);
             self.mic_buf.push_samples(&pcm);
         }
     }
@@ -130,6 +178,7 @@ impl Peripheral for PdmMic {
             state: json!({
                 "powered": self.powered,
                 "active": self.active,
+                "sample_rate_hz": self.effective_sample_rate(),
                 "queued_samples": self.mic_buf.len(),
             }),
         }

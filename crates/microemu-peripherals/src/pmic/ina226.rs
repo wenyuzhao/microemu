@@ -134,6 +134,7 @@ impl Peripheral for Ina226 {
                 "address": format!("0x{:02X}", self.address),
                 "bus_mv": self.bus_mv,
                 "current_ma": self.current_ma,
+                "power_mw": (self.bus_mv as u32 * self.current_ma.unsigned_abs() as u32) / 1000,
             }),
         }
     }

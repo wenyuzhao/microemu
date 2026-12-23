@@ -5,7 +5,7 @@ use microemu_core::{
 };
 use microemu_machine::Machine;
 use microemu_peripherals::actuator::{Lm3630a, Scs0009Bus, Ws2812};
-use microemu_peripherals::audio::{Aw88298, Es7210, Es8311};
+use microemu_peripherals::audio::{Aw88298, Es7210, Es8311, PdmMic};
 use microemu_peripherals::camera::Gc0308;
 use microemu_peripherals::display::{Co5300, Ed047tc1, Ed2208, Ili9342c, Ssd1677, Uc8279c};
 use microemu_peripherals::expander::{Aw9523, M5ioe1};
@@ -1652,4 +1652,198 @@ fn ssd1677_x_decrement_reverses_bit_order_within_byte() {
     let fb = ssd.framebuffer().unwrap();
     assert!(fb.rgb[15 * 3] < 32); // x=15 black
     assert!(fb.rgb[8 * 3] > 200); // x=8 white
+}
+
+#[test]
+fn ws2812_decodes_multi_chunk_open_edges() {
+    let mut strip = Ws2812::new("rgb_leds".into(), 21, 2);
+    let mut actions = Vec::new();
+    let mut cursor_ns = 1_000_000u64;
+
+    // Encode GRB for LED0=[255,0,0] (G=0x00,R=0xFF,B=0x00) and LED1=[0,0,255] (G=0x00,R=0x00,B=0xFF)
+    let pixels = [[0u8, 255, 0], [0u8, 0, 255]];
+    let mut bits = Vec::with_capacity(48);
+    for px in pixels {
+        for byte in px {
+            for shift in (0..8).rev() {
+                bits.push((byte >> shift) & 1);
+            }
+        }
+    }
+
+    // Stream each bit in small chunks, leaving the trailing LOW pulse open to be closed by the
+    // next chunk's sim_time_ns (matching esp-emu's GpioEdges contract).
+    for bit in &bits {
+        let th = if *bit == 1 { 800u32 } else { 350u32 };
+        let tl = 1250u32 - th;
+        strip.on_gpio_edges(21, true, &[th], cursor_ns, &mut actions);
+        cursor_ns += th as u64 + tl as u64;
+    }
+    // Emit a closing edge >40us later to latch the strip
+    strip.on_gpio_edges(21, true, &[350], cursor_ns + 50_000, &mut actions);
+
+    let snap = strip.snapshot();
+    assert_eq!(
+        snap.state["leds"],
+        serde_json::json!([[255, 0, 0], [0, 0, 255]])
+    );
+}
+
+#[test]
+fn ir_tx_decodes_empty_widths_edge_stream() {
+    let mut ir = IrTransceiver::new("ir".into(), Some(8), None);
+    let mut actions = Vec::new();
+    let mut t = 1_000_000u64;
+    let mut high = true;
+
+    // Emit NEC-like stream of single-edge messages with empty widths_ns (matching esp-emu RMT TX)
+    for step in 0..68u64 {
+        ir.on_gpio_edges(8, high, &[], t, &mut actions);
+        let dur = match step {
+            0 => 9_000_000,
+            1 => 4_500_000,
+            _ if step % 2 == 0 => 562_000,
+            _ => 1_687_000,
+        };
+        t += dur;
+        high = !high;
+    }
+    // Advance tick past 15ms idle gap to flush the frame
+    ir.tick(t + 20_000_000, &mut actions);
+
+    let snap = ir.snapshot();
+    let frames = snap.state["tx_frames"].as_array().expect("tx_frames array");
+    assert_eq!(frames.len(), 1, "expected 1 flushed IR frame: {frames:?}");
+    let summary = frames[0].as_str().unwrap();
+    assert!(
+        summary.starts_with("67 edges"),
+        "expected 67 closed intervals from 68 transitions, got {summary}"
+    );
+}
+
+#[test]
+fn pdm_mic_watches_mcu_power_pin_and_emits_injected_tone() {
+    let mut mic = PdmMic::new("mic".into(), Some(20), Some(PinRef::Mcu(38)));
+    assert!(mic.claims().gpio.watch_pins.contains(&38));
+    assert!(
+        mic.snapshot().state["powered"].as_bool().unwrap(),
+        "MCU-powered PDM mic should default powered"
+    );
+
+    let mut actions = Vec::new();
+    // Power off via MCU GPIO 38 -> tick emits nothing
+    mic.on_gpio(38, false, 1000, &mut actions);
+    assert!(!mic.snapshot().state["powered"].as_bool().unwrap());
+    mic.on_i2s_format(20, 16_000, 16, 1, true);
+    mic.on_host_command(
+        HostCommand::MicInjectTone {
+            freq_hz: 880.0,
+            duration_ms: 100,
+        },
+        2000,
+        &mut actions,
+    );
+    mic.tick(20_000_000, &mut actions);
+    assert!(actions.is_empty(), "must not emit audio while unpowered");
+
+    // Power back on via MCU GPIO 38 -> tick emits PCM I2sIn action
+    mic.on_gpio(38, true, 30_000_000, &mut actions);
+    mic.tick(50_000_000, &mut actions);
+    let i2s_bytes: usize = actions
+        .iter()
+        .filter_map(|a| match a {
+            PeripheralAction::I2sIn { pcm_bytes, .. } => Some(pcm_bytes.len()),
+            _ => None,
+        })
+        .sum();
+    assert!(i2s_bytes > 0, "expected I2sIn PCM bytes after power-on");
+}
+
+#[test]
+fn ed047tc1_latches_data_pins_on_cl_rising_edge() {
+    let data_pins = [6, 14, 7, 12, 9, 11, 8, 10];
+    let mut epd = Ed047tc1::new(
+        "epd".into(),
+        8,
+        2,
+        data_pins,
+        PinRef::Mcu(46),
+        PinRef::Mcu(17),
+        PinRef::Mcu(18),
+        PinRef::Mcu(13),
+        PinRef::Mcu(45),
+        PinRef::Mcu(15),
+        PinRef::Mcu(16),
+    );
+    let claims = epd.claims();
+    for p in data_pins {
+        assert!(claims.gpio.watch_pins.contains(&p), "missing watch_pin {p}");
+    }
+
+    let mut actions = Vec::new();
+    let mut t = 1_000u64;
+    let drive_byte =
+        |epd: &mut Ed047tc1, val: u8, t: &mut u64, actions: &mut Vec<PeripheralAction>| {
+            for (bit, &pin) in data_pins.iter().enumerate() {
+                epd.on_gpio(pin, ((val >> bit) & 1) != 0, *t, actions);
+            }
+            *t += 100;
+            epd.on_gpio(16, true, *t, actions); // CL rising edge latches byte
+            *t += 100;
+            epd.on_gpio(16, false, *t, actions);
+            *t += 100;
+        };
+
+    // Power on panel and start frame (SPV falling edge)
+    epd.on_gpio(46, true, t, &mut actions);
+    t += 100;
+    epd.on_gpio(17, false, t, &mut actions);
+    t += 100;
+    epd.on_gpio(17, true, t, &mut actions);
+    t += 100;
+
+    // Clock in 2 rows (width 8 -> 2 bytes per row at 2bpp), code 0x55 = darken every pixel
+    for _row in 0..2 {
+        epd.on_gpio(13, false, t, &mut actions); // SPH low resets column
+        t += 50;
+        epd.on_gpio(13, true, t, &mut actions);
+        drive_byte(&mut epd, 0x55, &mut t, &mut actions);
+        drive_byte(&mut epd, 0x55, &mut t, &mut actions);
+        epd.on_gpio(18, true, t, &mut actions); // CKV rising commits row
+        t += 100;
+        epd.on_gpio(18, false, t, &mut actions);
+        t += 100;
+    }
+
+    let snap = epd.snapshot();
+    assert!(snap.state["frame_passes"].as_u64().unwrap() >= 1);
+    assert!(epd.framebuffer().unwrap().refresh_count >= 1);
+    assert!(epd.framebuffer().unwrap().generation >= 1);
+}
+
+#[test]
+fn uc8279c_deep_sleep_and_wake() {
+    let mut epd = Uc8279c::new(
+        "epd".into(),
+        8,
+        2,
+        21,
+        14,
+        13,
+        Some(45),
+        Some(PinRef::Mcu(47)),
+        Some(PinRef::Mcu(48)),
+        None,
+    );
+    let mut actions = Vec::new();
+    assert_eq!(epd.snapshot().state["deep_sleep"], false);
+
+    // Send DEEP_SLEEP (0x07, 0xA5)
+    send_spi(&mut epd, 14, false, vec![0x07], 1_000, &mut actions);
+    send_spi(&mut epd, 14, true, vec![0xA5], 2_000, &mut actions);
+    assert_eq!(epd.snapshot().state["deep_sleep"], true);
+
+    // Send POWER_ON (0x04) to wake
+    send_spi(&mut epd, 14, false, vec![0x04], 3_000, &mut actions);
+    assert_eq!(epd.snapshot().state["deep_sleep"], false);
 }

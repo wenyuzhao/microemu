@@ -23,6 +23,7 @@ pub struct Uc8279c {
     busy: Option<PinRef>,
     power: Option<PinRef>,
     powered: bool,
+    deep_sleep: bool,
     fb: Framebuffer,
     prev_rgb: Vec<u8>,
     target_rgb: Vec<u8>,
@@ -75,6 +76,7 @@ impl Uc8279c {
             busy,
             power,
             powered: true,
+            deep_sleep: false,
             fb,
             prev_rgb,
             target_rgb,
@@ -251,6 +253,7 @@ impl Uc8279c {
             }
             0x04 => {
                 self.powered = true;
+                self.deep_sleep = false;
                 self.refresh_in_flight = false;
                 self.start_busy(sim_time_ns, POWER_ON_NS, actions);
             }
@@ -311,6 +314,7 @@ impl Peripheral for Uc8279c {
     fn reset(&mut self, sim_time_ns: u64, actions: &mut Vec<PeripheralAction>) {
         self.cur_cmd = 0;
         self.cursor = 0;
+        self.deep_sleep = false;
         self.busy_active = false;
         self.refresh_in_flight = false;
         self.fb.busy = false;
@@ -366,6 +370,9 @@ impl Peripheral for Uc8279c {
                     0x20 => {
                         self.lut_vcom.extend_from_slice(&req.tx);
                     }
+                    0x07 if req.tx[0] == 0xA5 => {
+                        self.deep_sleep = true;
+                    }
                     0x30 => {
                         self.pll_reg = req.tx[0];
                     }
@@ -420,6 +427,7 @@ impl Peripheral for Uc8279c {
                 "width": self.fb.width,
                 "height": self.fb.height,
                 "powered": self.powered,
+                "deep_sleep": self.deep_sleep,
                 "busy": self.busy_active,
                 "refresh_progress": self.fb.refresh_progress,
                 "last_refresh_ms": self.fb.last_refresh_duration_ns as f64 / 1_000_000.0,

@@ -27,6 +27,8 @@ pub struct Ed047tc1 {
     spv_high: bool,
     ckv_high: bool,
     le_high: bool,
+    cl_high: bool,
+    data_bus: u8,
     current_row: usize,
     current_col_byte: usize,
     row_latch: Vec<u8>,
@@ -69,6 +71,8 @@ impl Ed047tc1 {
             spv_high: true,
             ckv_high: false,
             le_high: false,
+            cl_high: false,
+            data_bus: 0,
             current_row: 0,
             current_col_byte: 0,
             row_latch: vec![0u8; row_bytes],
@@ -132,6 +136,9 @@ impl Peripheral for Ed047tc1 {
                 gpio.watch_pins.push(*p);
             }
         }
+        for &p in &self.data_pins {
+            gpio.watch_pins.push(p);
+        }
         BusClaims {
             gpio,
             ..Default::default()
@@ -181,11 +188,28 @@ impl Peripheral for Ed047tc1 {
                 }
             }
             self.ckv_high = high;
+        } else if self.sph == PinRef::Mcu(pin) {
+            if !high {
+                self.current_col_byte = 0;
+            }
         } else if self.le == PinRef::Mcu(pin) {
             if !self.le_high && high {
                 self.current_col_byte = 0;
             }
             self.le_high = high;
+        } else if self.cl == PinRef::Mcu(pin) {
+            if !self.cl_high && high && self.pwr_on && self.current_col_byte < self.row_latch.len()
+            {
+                self.row_latch[self.current_col_byte] = self.data_bus;
+                self.current_col_byte += 1;
+            }
+            self.cl_high = high;
+        } else if let Some(bit_idx) = self.data_pins.iter().position(|&p| p == pin) {
+            if high {
+                self.data_bus |= 1 << bit_idx;
+            } else {
+                self.data_bus &= !(1 << bit_idx);
+            }
         }
     }
 

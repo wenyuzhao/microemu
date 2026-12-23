@@ -21,6 +21,7 @@ pub struct Gc0308 {
     height: u32,
     reg_ptr: u8,
     regs: [u8; 256],
+    rst_high: bool,
     capturing: bool,
     pattern: String,
     frames_sent: u64,
@@ -60,6 +61,7 @@ impl Gc0308 {
             height,
             reg_ptr: 0,
             regs,
+            rst_high: true,
             capturing: false,
             pattern: "color-bars".to_string(),
             frames_sent: 0,
@@ -116,11 +118,15 @@ impl Peripheral for Gc0308 {
     }
 
     fn claims(&self) -> BusClaims {
+        let mut gpio = microemu_core::GpioClaimSpec::default();
         let mut virtual_inputs = Vec::new();
-        if let Some(PinRef::Expander { device, pin }) = &self.rst {
-            virtual_inputs.push((device.clone(), *pin));
+        match &self.rst {
+            Some(PinRef::Mcu(p)) => gpio.watch_pins.push(*p),
+            Some(PinRef::Expander { device, pin }) => virtual_inputs.push((device.clone(), *pin)),
+            None => {}
         }
         BusClaims {
+            gpio,
             i2c: vec![I2cClaimSpec {
                 address: self.address,
                 sda: self.sda,
@@ -140,7 +146,10 @@ impl Peripheral for Gc0308 {
 
     fn tick(&mut self, sim_time_ns: u64, actions: &mut Vec<PeripheralAction>) {
         // Send synthetic frames at 15 FPS while DVP receiver is capturing
-        if self.capturing && sim_time_ns.saturating_sub(self.last_frame_ns) >= 66_666_667 {
+        if self.capturing
+            && (self.last_frame_ns == 0
+                || sim_time_ns.saturating_sub(self.last_frame_ns) >= 66_666_667)
+        {
             self.last_frame_ns = sim_time_ns;
             self.frames_sent += 1;
             actions.push(PeripheralAction::CamFrame {
@@ -175,6 +184,31 @@ impl Peripheral for Gc0308 {
         Some(out)
     }
 
+    fn on_gpio(
+        &mut self,
+        pin: u8,
+        high: bool,
+        _sim_time_ns: u64,
+        _actions: &mut Vec<PeripheralAction>,
+    ) {
+        if self.rst == Some(PinRef::Mcu(pin)) {
+            self.rst_high = high;
+        }
+    }
+
+    fn on_virtual_pin(
+        &mut self,
+        device: &str,
+        pin: u8,
+        high: bool,
+        _sim_time_ns: u64,
+        _actions: &mut Vec<PeripheralAction>,
+    ) {
+        if self.rst.as_ref().and_then(|p| p.as_expander()) == Some((device, pin)) {
+            self.rst_high = high;
+        }
+    }
+
     fn on_dvp_format(
         &mut self,
         _pclk_pin: u8,
@@ -182,6 +216,9 @@ impl Peripheral for Gc0308 {
         _sim_time_ns: u64,
         _actions: &mut Vec<PeripheralAction>,
     ) {
+        if active && !self.capturing {
+            self.last_frame_ns = 0;
+        }
         self.capturing = active;
     }
 
@@ -206,6 +243,7 @@ impl Peripheral for Gc0308 {
                 "chip_id": "0x9B",
                 "width": self.width,
                 "height": self.height,
+                "rst_high": self.rst_high,
                 "capturing": self.capturing,
                 "pattern": self.pattern,
                 "frames_sent": self.frames_sent,

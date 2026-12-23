@@ -11,6 +11,7 @@ members = [
     "crates/microemu-cli",
 ]
 default-members = ["crates/microemu-cli"]
+exclude = ["firmware/microemu-testfw"]
 
 [workspace.package]
 version = "0.1.0"

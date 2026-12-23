@@ -12,6 +12,10 @@ pub struct IrTransceiver {
     rx_pin: Option<u8>,
     tx_frames: Vec<String>,
     rx_frames: Vec<String>,
+    tx_open_edge: Option<(bool, u64)>,
+    tx_cur_edges: usize,
+    tx_cur_total_ns: u64,
+    tx_last_ns: u64,
 }
 
 impl IrTransceiver {
@@ -22,7 +26,32 @@ impl IrTransceiver {
             rx_pin,
             tx_frames: Vec::new(),
             rx_frames: Vec::new(),
+            tx_open_edge: None,
+            tx_cur_edges: 0,
+            tx_cur_total_ns: 0,
+            tx_last_ns: 0,
         }
+    }
+
+    fn flush_tx_frame(&mut self, actions: &mut Vec<PeripheralAction>) {
+        if self.tx_cur_edges == 0 {
+            return;
+        }
+        let summary = format!(
+            "{} edges ({} us total)",
+            self.tx_cur_edges,
+            self.tx_cur_total_ns / 1000
+        );
+        self.tx_cur_edges = 0;
+        self.tx_cur_total_ns = 0;
+        if self.tx_frames.len() >= 16 {
+            self.tx_frames.remove(0);
+        }
+        self.tx_frames.push(summary.clone());
+        actions.push(PeripheralAction::Log {
+            source: self.id.clone(),
+            message: format!("IR TX captured: {summary}"),
+        });
     }
 
     /// Build NEC demodulated active-low pulse widths (in nanoseconds) for IRM56384 / VS1838B.
@@ -87,6 +116,10 @@ impl Peripheral for IrTransceiver {
     }
 
     fn reset(&mut self, sim_time_ns: u64, actions: &mut Vec<PeripheralAction>) {
+        self.tx_open_edge = None;
+        self.tx_cur_edges = 0;
+        self.tx_cur_total_ns = 0;
+        self.tx_last_ns = 0;
         // Demodulating IR receivers idle HIGH
         if let Some(rx) = self.rx_pin {
             actions.push(PeripheralAction::DriveGpio {
@@ -97,29 +130,50 @@ impl Peripheral for IrTransceiver {
         }
     }
 
+    fn tick(&mut self, sim_time_ns: u64, actions: &mut Vec<PeripheralAction>) {
+        if self.tx_cur_edges > 0 && sim_time_ns.saturating_sub(self.tx_last_ns) >= 15_000_000 {
+            self.flush_tx_frame(actions);
+            self.tx_open_edge = None;
+        }
+    }
+
     fn on_gpio_edges(
         &mut self,
         pin: u8,
-        _initial_high: bool,
+        initial_high: bool,
         durations_ns: &[u32],
-        _sim_time_ns: u64,
+        sim_time_ns: u64,
         actions: &mut Vec<PeripheralAction>,
     ) {
-        if self.tx_pin == Some(pin) && !durations_ns.is_empty() {
-            let summary = format!(
-                "{} edges ({} us total)",
-                durations_ns.len(),
-                durations_ns.iter().map(|&d| d as u64).sum::<u64>() / 1000
-            );
-            if self.tx_frames.len() >= 16 {
-                self.tx_frames.remove(0);
-            }
-            self.tx_frames.push(summary.clone());
-            actions.push(PeripheralAction::Log {
-                source: self.id.clone(),
-                message: format!("IR TX captured: {summary}"),
-            });
+        if self.tx_pin != Some(pin) {
+            return;
         }
+        if !durations_ns.is_empty() {
+            // Complete batch of edges (e.g. direct pulse train or unit tests)
+            self.tx_cur_edges += durations_ns.len();
+            let sum_ns: u64 = durations_ns.iter().map(|&d| d as u64).sum();
+            self.tx_cur_total_ns += sum_ns;
+            self.tx_last_ns = sim_time_ns.saturating_add(sum_ns);
+            if durations_ns.len() >= 2 {
+                self.flush_tx_frame(actions);
+                self.tx_open_edge = None;
+            }
+            return;
+        }
+
+        // esp-emu emits one GpioEdges message with widths_ns=[] per transition for RMT TX.
+        if let Some((_prev_high, prev_ns)) = self.tx_open_edge.take() {
+            let gap = sim_time_ns.saturating_sub(prev_ns);
+            if gap >= 20_000_000 && self.tx_cur_edges > 0 {
+                self.flush_tx_frame(actions);
+            } else if gap > 0 {
+                self.tx_cur_edges += 1;
+                self.tx_cur_total_ns += gap;
+                self.tx_last_ns = sim_time_ns;
+            }
+        }
+        self.tx_open_edge = Some((initial_high, sim_time_ns));
+        self.tx_last_ns = sim_time_ns;
     }
 
     fn on_host_command(

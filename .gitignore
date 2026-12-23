@@ -1,1 +1,12 @@
-/target
+# Build outputs
+target/
+
+# Python caches & virtualenvs
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+
+# Local debug / editor leftovers
+.DS_Store
+*.swp

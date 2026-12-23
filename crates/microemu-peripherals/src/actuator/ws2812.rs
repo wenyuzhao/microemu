@@ -10,6 +10,7 @@ pub struct Ws2812 {
     pin: u8,
     leds: Vec<[u8; 3]>,
     cur_bits: Vec<u8>,
+    open_edge: Option<(bool, u64)>,
 }
 
 impl Ws2812 {
@@ -19,6 +20,17 @@ impl Ws2812 {
             pin,
             leds: vec![[0, 0, 0]; count as usize],
             cur_bits: Vec::new(),
+            open_edge: None,
+        }
+    }
+
+    fn feed_pulse(&mut self, high: bool, width_ns: u32) {
+        if high {
+            // T0H ~ 350-400ns, T1H ~ 700-800ns; threshold at 550ns
+            self.cur_bits.push(u8::from(width_ns >= 550));
+        } else if width_ns >= 40_000 {
+            // >40 us low reset pulse latches strip
+            self.latch();
         }
     }
 
@@ -69,6 +81,7 @@ impl Peripheral for Ws2812 {
     fn reset(&mut self, _sim_time_ns: u64, _actions: &mut Vec<PeripheralAction>) {
         self.leds.fill([0, 0, 0]);
         self.cur_bits.clear();
+        self.open_edge = None;
     }
 
     fn on_gpio_edges(
@@ -76,23 +89,29 @@ impl Peripheral for Ws2812 {
         pin: u8,
         initial_high: bool,
         durations_ns: &[u32],
-        _sim_time_ns: u64,
+        sim_time_ns: u64,
         _actions: &mut Vec<PeripheralAction>,
     ) {
         if pin != self.pin {
             return;
         }
-        let mut high = initial_high;
-        for &w in durations_ns {
-            if high {
-                // T0H ~ 350ns, T1H ~ 700-800ns; threshold at 550ns
-                self.cur_bits.push(u8::from(w >= 550));
-            } else if w >= 40_000 {
-                // >40 us low reset pulse latches strip
-                self.latch();
+        // Close the open trailing level from the previous GpioEdges message (esp_cosim.proto).
+        if let Some((prev_high, prev_ns)) = self.open_edge.take() {
+            let delta = sim_time_ns.saturating_sub(prev_ns);
+            if delta > 0 && delta < u32::MAX as u64 {
+                self.feed_pulse(prev_high, delta as u32);
             }
+        }
+
+        let mut high = initial_high;
+        let mut cursor_ns = sim_time_ns;
+        for &w in durations_ns {
+            self.feed_pulse(high, w);
+            cursor_ns = cursor_ns.saturating_add(w as u64);
             high = !high;
         }
+        self.open_edge = Some((high, cursor_ns));
+
         if self.cur_bits.len() >= self.leds.len() * 24 {
             self.latch();
         }
