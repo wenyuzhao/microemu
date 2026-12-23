@@ -13,8 +13,7 @@
 services:
   microemu:
     build: .
-    command: ["serve", "--bind", "0.0.0.0:8090", "--upload-storage", "ram"]
-    shm_size: "1g"
+    command: ["serve", "--bind", "0.0.0.0:8090"]
     ports:
       # Web UI (http://127.0.0.1:8090/), REST API (/api), and HTTP MCP (http://127.0.0.1:8090/mcp)
       - "${MICROEMU_PORT:-8090}:8090"

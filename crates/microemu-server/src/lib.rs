@@ -21,4 +21,4 @@ pub use transport::{
     serve_mcp_http_on_listener, serve_mcp_http_on_listener_with_shutdown,
     serve_mcp_http_with_shutdown, serve_stdio, serve_stdio_io,
 };
-pub use uploads::{ArtifactKind, ArtifactRecord, ArtifactStore, UploadStorageMode};
+pub use uploads::{ArtifactKind, ArtifactRecord, ArtifactStore};

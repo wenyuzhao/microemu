@@ -97,8 +97,8 @@ impl SessionStreamState {
 /// WebSocket upgrade handler mounted at `GET /api/session/ws`.
 ///
 /// Each connection receives its own isolated `SessionManager` and ephemeral
-/// RAM (`/dev/shm`) or disk workspace directory. Closing the WebSocket stops
-/// any active emulator process and deletes all uploaded/generated files.
+/// workspace subdirectory under the server's temp root. Closing the WebSocket
+/// stops any active emulator process and deletes all uploaded/generated files.
 pub async fn ws_session_upgrade(
     ws: WebSocketUpgrade,
     State(server): State<Arc<McpServer>>,
@@ -182,13 +182,16 @@ async fn handle_ws_session(mut socket: WebSocket, server: Arc<McpServer>) {
     let _active_guard = ActiveWsGuard::new(Arc::clone(server.active_ws_sessions()));
     let ws_session_id = next_ws_session_id();
     let ws_config = server.sessions().config().clone();
-    let ws_manager = Arc::new(SessionManager::new_with_label(ws_config, "ws"));
+    let ws_manager = Arc::new(SessionManager::new_in_parent(
+        ws_config,
+        server.temp_root(),
+        "ws",
+    ));
     let mut stream_state = SessionStreamState::new();
 
     let welcome = json!({
         "type": "welcome",
         "ws_session_id": ws_session_id,
-        "upload_storage": ws_manager.upload_storage().as_str(),
         "workspace_dir": ws_manager.workspace_dir().display().to_string(),
     });
     if send_json(&mut socket, &welcome).await.is_err() {

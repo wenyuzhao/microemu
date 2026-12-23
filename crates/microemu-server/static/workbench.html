@@ -1593,7 +1593,6 @@ const appState = {
   wsConnected: false,
   wsEverConnected: false,
   wsSessionId: null,
-  wsUploadStorage: null,
   wsReconnectTimer: null,
   wsReconnectAttempts: 0,
   wsRpcSeq: 1,
@@ -1755,10 +1754,9 @@ function updateWsBadge() {
   const badge = document.getElementById('hdr-ws');
   if (!badge) return;
   if (appState.wsConnected) {
-    const mode = String(appState.wsUploadStorage || 'RAM').toUpperCase();
-    badge.textContent = `WS: CONNECTED (${mode})`;
+    badge.textContent = 'WS: CONNECTED';
     badge.className = 'badge live';
-    badge.title = `Connected (session ${appState.wsSessionId || ''}, upload storage: ${mode}). Closing this tab stops the emulator and cleans up all uploaded files.`;
+    badge.title = `Connected (session ${appState.wsSessionId || ''}). Closing this tab stops the emulator and cleans up all temporary files.`;
   } else if (appState.wsEverConnected) {
     badge.textContent = 'WS: RECONNECTING...';
     badge.className = 'badge err';
@@ -1936,7 +1934,6 @@ function connectSessionWs() {
     switch (msg.type) {
       case 'welcome': {
         appState.wsSessionId = msg.ws_session_id || null;
-        appState.wsUploadStorage = msg.upload_storage || 'RAM';
         updateWsBadge();
         setWsReconnectBanner(false);
         loadUploads();
@@ -1978,7 +1975,6 @@ function connectSessionWs() {
     appState.ws = null;
     appState.wsConnected = false;
     appState.wsSessionId = null;
-    appState.wsUploadStorage = null;
     const err = new Error('WebSocket disconnected');
     resolveWsOpenWaiters(err);
     rejectAllPendingWsCalls(err);

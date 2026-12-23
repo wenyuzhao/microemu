@@ -1,7 +1,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use microemu_server::{
-    McpServer, McpServerConfig, SKILL_MD, UploadStorageMode, serve_http_on_listener,
+    McpServer, McpServerConfig, SKILL_MD, serve_http_on_listener_with_shutdown,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -285,15 +285,19 @@ async fn stateless_rest_endpoints_and_removed_stateful_routes() {
         boards_dir: workspace_boards_dir(),
         esp_emu_bin: PathBuf::from("esp-emu"),
         default_ui_addr: None,
-        upload_storage: UploadStorageMode::Ram,
-        uploads_dir: None,
+        temp_dir: None,
     }));
+    let temp_root = server.temp_root().to_path_buf();
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     let srv_clone = Arc::clone(&server);
     let server_task = tokio::spawn(async move {
-        let _ = serve_http_on_listener(listener, srv_clone, "/mcp").await;
+        let _ = serve_http_on_listener_with_shutdown(listener, srv_clone, "/mcp", async {
+            let _ = shutdown_rx.await;
+        })
+        .await;
     });
 
     // 1. Web UI, static JS, /api/skill
@@ -439,23 +443,36 @@ chip = "esp32s3"
         );
     }
 
-    server_task.abort();
+    let _ = shutdown_tx.send(());
+    server_task.await.unwrap();
+    assert!(!temp_root.exists(), "server temp_root must be deleted on shutdown");
 }
 
-async fn run_ws_session_roundtrip(mode: UploadStorageMode, disk_base: Option<PathBuf>) {
+async fn run_ws_session_roundtrip(temp_base: Option<PathBuf>) {
     let server = Arc::new(McpServer::new(McpServerConfig {
         boards_dir: workspace_boards_dir(),
         esp_emu_bin: PathBuf::from("esp-emu"),
         default_ui_addr: None,
-        upload_storage: mode,
-        uploads_dir: disk_base.clone(),
+        temp_dir: temp_base.clone(),
     }));
+    let temp_root = server.temp_root().to_path_buf();
+    let expected_base = temp_base.clone().unwrap_or_else(std::env::temp_dir);
+    assert!(
+        temp_root.starts_with(&expected_base),
+        "expected temp_root {} under {}",
+        temp_root.display(),
+        expected_base.display()
+    );
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     let srv_clone = Arc::clone(&server);
     let server_task = tokio::spawn(async move {
-        let _ = serve_http_on_listener(listener, srv_clone, "/mcp").await;
+        let _ = serve_http_on_listener_with_shutdown(listener, srv_clone, "/mcp", async {
+            let _ = shutdown_rx.await;
+        })
+        .await;
     });
 
     // Connect WebSocket
@@ -464,41 +481,21 @@ async fn run_ws_session_roundtrip(mode: UploadStorageMode, disk_base: Option<Pat
     // 1. Verify welcome frame
     let welcome = read_ws_json(&mut ws, &mut buf).await;
     assert_eq!(welcome["type"], "welcome");
-    assert_eq!(welcome["upload_storage"], mode.as_str());
     let ws_dir = PathBuf::from(welcome["workspace_dir"].as_str().unwrap());
     assert!(
         ws_dir.exists(),
         "workspace_dir {} must exist while WS is open",
         ws_dir.display()
     );
-    match mode {
-        UploadStorageMode::Ram => {
-            let expected_base = if Path::new("/dev/shm").is_dir() {
-                Path::new("/dev/shm").to_path_buf()
-            } else {
-                std::env::temp_dir()
-            };
-            assert!(
-                ws_dir.starts_with(&expected_base),
-                "expected RAM workspace {} under {}",
-                ws_dir.display(),
-                expected_base.display()
-            );
-        }
-        UploadStorageMode::Disk => {
-            let base = disk_base.as_deref().unwrap();
-            assert!(
-                ws_dir.starts_with(base),
-                "expected Disk workspace {} under {}",
-                ws_dir.display(),
-                base.display()
-            );
-        }
-    }
+    assert!(
+        ws_dir.starts_with(&temp_root),
+        "expected WS workspace {} under server temp_root {}",
+        ws_dir.display(),
+        temp_root.display()
+    );
 
-    // 2. /health shows active_ws_sessions == 1 and matching upload_storage
+    // 2. /health shows active_ws_sessions == 1
     let health = http_request(addr, "GET", "/health", &[], b"").await.json();
-    assert_eq!(health["upload_storage"], mode.as_str());
     assert_eq!(health["active_ws_sessions"], 1);
 
     // 3. ping
@@ -695,27 +692,31 @@ async fn run_ws_session_roundtrip(mode: UploadStorageMode, disk_base: Option<Pat
     assert!(!stream_path.exists());
     assert!(!sd_path.exists());
 
+    assert!(temp_root.exists(), "server temp_root must remain while server is running");
+
     let health_after = http_request(addr, "GET", "/health", &[], b"").await.json();
     assert_eq!(health_after["active_ws_sessions"], 0);
 
-    server_task.abort();
-    if let Some(base) = disk_base {
+    let _ = shutdown_tx.send(());
+    server_task.await.unwrap();
+    assert!(!temp_root.exists(), "server temp_root must be deleted on server shutdown");
+    if let Some(base) = temp_base {
         let _ = std::fs::remove_dir_all(&base);
     }
 }
 
 #[tokio::test]
-async fn ws_session_ephemeral_cleanup_ram_mode() {
-    run_ws_session_roundtrip(UploadStorageMode::Ram, None).await;
+async fn ws_session_ephemeral_cleanup_default_temp_dir() {
+    run_ws_session_roundtrip(None).await;
 }
 
 #[tokio::test]
-async fn ws_session_ephemeral_cleanup_disk_mode() {
-    let disk_base = std::env::temp_dir().join(format!(
-        "microemu-ws-disk-test-{}",
+async fn ws_session_ephemeral_cleanup_custom_temp_dir() {
+    let temp_base = std::env::temp_dir().join(format!(
+        "microemu-ws-temp-test-{}",
         std::process::id()
     ));
-    let _ = std::fs::remove_dir_all(&disk_base);
-    std::fs::create_dir_all(&disk_base).unwrap();
-    run_ws_session_roundtrip(UploadStorageMode::Disk, Some(disk_base)).await;
+    let _ = std::fs::remove_dir_all(&temp_base);
+    std::fs::create_dir_all(&temp_base).unwrap();
+    run_ws_session_roundtrip(Some(temp_base)).await;
 }

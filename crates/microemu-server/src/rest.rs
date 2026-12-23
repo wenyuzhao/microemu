@@ -1,7 +1,7 @@
 use crate::protocol::McpServer;
 use crate::skill::SKILL_MD;
 use crate::tools::{list_boards_json, list_cpus_json};
-use crate::uploads::allocate_workspace_dir;
+use crate::uploads::allocate_temp_subdir;
 use crate::ws_session::ws_session_upgrade;
 use axum::Json;
 use axum::Router;
@@ -244,13 +244,8 @@ async fn api_crash_analyze(
                     ),
                 );
             }
-            let cfg = server.sessions().config();
-            let (dir, _) = match allocate_workspace_dir(
-                cfg.upload_storage,
-                cfg.uploads_dir.as_deref(),
-                "crash",
-            ) {
-                Ok(pair) => pair,
+            let dir = match allocate_temp_subdir(server.temp_root(), "crash") {
+                Ok(dir) => dir,
                 Err(e) => {
                     return json_error(
                         StatusCode::INTERNAL_SERVER_ERROR,

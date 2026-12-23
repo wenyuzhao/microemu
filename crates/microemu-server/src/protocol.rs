@@ -1,11 +1,13 @@
 use crate::session::{McpServerConfig, SessionManager};
 use crate::skill::{SERVER_INSTRUCTIONS, SKILL_MD, get_skill_section};
 use crate::tools::{ToolDispatchError, call_tool, tool_definitions};
+use crate::uploads::create_server_temp_root;
 use anyhow::Result;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use microemu_machine::Machine;
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -19,18 +21,57 @@ const ERR_INVALID_PARAMS: i64 = -32602;
 const ERR_RESOURCE_NOT_FOUND: i64 = -32002;
 const ERR_INTERNAL: i64 = -32603;
 
+/// RAII guard that removes the server-owned temporary root directory on drop.
+#[derive(Debug)]
+struct TempRootGuard {
+    path: PathBuf,
+}
+
+impl Drop for TempRootGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
 /// Core transport-independent MCP JSON-RPC 2.0 server.
 pub struct McpServer {
+    server_temp_root: PathBuf,
+    // Declare `sessions` before `temp_root_guard` so the child workspace drops before the root dir.
     sessions: SessionManager,
+    temp_root_guard: Option<TempRootGuard>,
     active_ws_sessions: Arc<AtomicUsize>,
 }
 
 impl McpServer {
     pub fn new(config: McpServerConfig) -> Self {
+        let server_temp_root = create_server_temp_root(config.temp_dir.as_deref())
+            .unwrap_or_else(|e| panic!("failed to create server temp root directory: {e:#}"));
+        let sessions = SessionManager::new_in_parent(config, &server_temp_root, "mcp");
         Self {
-            sessions: SessionManager::new(config),
+            temp_root_guard: Some(TempRootGuard {
+                path: server_temp_root.clone(),
+            }),
+            server_temp_root,
+            sessions,
             active_ws_sessions: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    /// Create a child `McpServer` whose workspace lives strictly inside `server_temp_root`.
+    /// Shutting down or dropping this child only removes its own subdirectory, never `server_temp_root`.
+    pub fn new_child(config: McpServerConfig, server_temp_root: PathBuf, label: &str) -> Self {
+        let sessions = SessionManager::new_in_parent(config, &server_temp_root, label);
+        Self {
+            server_temp_root,
+            sessions,
+            temp_root_guard: None,
+            active_ws_sessions: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    /// Returns the server-owned temporary root directory containing all ephemeral workspaces.
+    pub fn temp_root(&self) -> &Path {
+        &self.server_temp_root
     }
 
     pub fn sessions(&self) -> &SessionManager {
@@ -58,9 +99,12 @@ impl McpServer {
             .await
     }
 
-    /// Stop all running emulator sessions cleanly.
+    /// Stop all running emulator sessions cleanly and remove the server-owned temp root if owned.
     pub async fn shutdown(&self) {
         self.sessions.stop_all().await;
+        if let Some(guard) = &self.temp_root_guard {
+            let _ = std::fs::remove_dir_all(&guard.path);
+        }
     }
 
     /// Parse and handle a raw JSON-RPC payload string (single object or batch array).

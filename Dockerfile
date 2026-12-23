@@ -37,4 +37,4 @@ ENV MICROEMU_BOARDS_DIR=/app/boards \
 EXPOSE 8090 8080
 
 ENTRYPOINT ["microemu"]
-CMD ["serve", "--bind", "0.0.0.0:8090", "--upload-storage", "ram"]
+CMD ["serve", "--bind", "0.0.0.0:8090"]

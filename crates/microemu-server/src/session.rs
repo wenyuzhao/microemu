@@ -1,4 +1,4 @@
-use crate::uploads::{ArtifactStore, UploadStorageMode};
+use crate::uploads::ArtifactStore;
 use anyhow::{Context, Result, anyhow, bail};
 use microemu_config::{
     BoardConfig, StorageConfig, discover_boards, load_board_file, parse_board_toml,
@@ -26,11 +26,10 @@ pub struct McpServerConfig {
     /// Optional default bind address for spawning the Web UI alongside MCP sessions.
     /// `None`, `""`, or `"none"` disables automatic Web UI spawning unless requested per session.
     pub default_ui_addr: Option<String>,
-    /// Backing storage medium for uploaded artifacts and virtual SD images (`ram` or `disk`).
-    pub upload_storage: UploadStorageMode,
-    /// Optional base directory for disk-backed ephemeral workspaces when `upload_storage == Disk`.
-    /// Defaults to `<temp_dir>/microemu-uploads`.
-    pub uploads_dir: Option<PathBuf>,
+    /// Optional parent directory for the server-owned temporary root directory.
+    /// Defaults to `std::env::temp_dir()`, where a unique `microemu-server-<pid>-<seq>/`
+    /// directory is created on startup and removed entirely on shutdown/drop.
+    pub temp_dir: Option<PathBuf>,
 }
 
 impl Default for McpServerConfig {
@@ -39,8 +38,7 @@ impl Default for McpServerConfig {
             boards_dir: PathBuf::from("boards"),
             esp_emu_bin: PathBuf::from("esp-emu"),
             default_ui_addr: None,
-            upload_storage: UploadStorageMode::Ram,
-            uploads_dir: None,
+            temp_dir: None,
         }
     }
 }
@@ -298,21 +296,12 @@ pub struct SessionManager {
 }
 
 impl SessionManager {
-    pub fn new(config: McpServerConfig) -> Self {
-        Self::new_with_label(config, "mcp")
-    }
-
-    pub fn new_with_label(config: McpServerConfig, label: &str) -> Self {
+    pub fn new_in_parent(config: McpServerConfig, parent_dir: &Path, label: &str) -> Self {
         let artifacts = Arc::new(
-            ArtifactStore::new_ephemeral(
-                config.upload_storage,
-                config.uploads_dir.as_deref(),
-                label,
-            )
-            .unwrap_or_else(|e| {
+            ArtifactStore::new_ephemeral(parent_dir, label).unwrap_or_else(|e| {
                 panic!(
-                    "failed to initialize ephemeral artifact store (mode={}, label={label}): {e:#}",
-                    config.upload_storage
+                    "failed to initialize ephemeral artifact store (parent={}, label={label}): {e:#}",
+                    parent_dir.display()
                 )
             }),
         );
@@ -332,10 +321,6 @@ impl SessionManager {
 
     pub fn artifacts(&self) -> &Arc<ArtifactStore> {
         &self.artifacts
-    }
-
-    pub fn upload_storage(&self) -> UploadStorageMode {
-        self.artifacts.storage_mode()
     }
 
     pub fn workspace_dir(&self) -> &Path {
@@ -987,8 +972,7 @@ impl SessionManager {
         Ok(id)
     }
 
-    /// Stop all managed sessions cleanly and delete the entire ephemeral workspace directory
-    /// (whether backed by RAM or disk).
+    /// Stop all managed sessions cleanly and delete this session manager's ephemeral workspace directory.
     pub async fn stop_all(&self) {
         let entries: Vec<SessionEntry> = {
             let mut guard = self.state.lock().unwrap();

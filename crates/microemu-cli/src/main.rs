@@ -4,8 +4,8 @@ use microemu_config::{BoardConfig, discover_boards, load_board_file, validate_bo
 use microemu_core::CpuBackendRegistry;
 use microemu_machine::{Machine, MachineLaunchOptions};
 use microemu_server::{
-    McpServer, McpServerConfig, SKILL_MD, UploadStorageMode, export_skill,
-    serve_http_with_shutdown, serve_mcp_http_with_shutdown, serve_stdio,
+    McpServer, McpServerConfig, SKILL_MD, export_skill, serve_http_with_shutdown,
+    serve_mcp_http_with_shutdown, serve_stdio,
 };
 use microemu_ui::serve_ui;
 use std::path::{Path, PathBuf};
@@ -17,21 +17,6 @@ use tracing_subscriber::EnvFilter;
 enum McpTransport {
     Stdio,
     Http,
-}
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-enum UploadStorageArg {
-    Ram,
-    Disk,
-}
-
-impl From<UploadStorageArg> for UploadStorageMode {
-    fn from(arg: UploadStorageArg) -> Self {
-        match arg {
-            UploadStorageArg::Ram => Self::Ram,
-            UploadStorageArg::Disk => Self::Disk,
-        }
-    }
 }
 
 #[derive(Debug, Parser)]
@@ -123,12 +108,6 @@ enum Commands {
         /// HTTP bind address for Web UI (`/`), REST API (`/api`), and HTTP MCP (`/mcp`).
         #[arg(long, default_value = "127.0.0.1:8090")]
         bind: String,
-        /// Backing storage for ephemeral uploads and virtual FAT32 SD images (`ram` uses `/dev/shm`).
-        #[arg(long, value_enum, default_value_t = UploadStorageArg::Ram)]
-        upload_storage: UploadStorageArg,
-        /// Optional base directory for disk-backed ephemeral workspaces (used with `--upload-storage disk`).
-        #[arg(long, value_name = "PATH")]
-        uploads_dir: Option<PathBuf>,
         /// Default path to the `esp-emu` binary.
         #[arg(long, default_value = "esp-emu")]
         esp_emu: PathBuf,
@@ -144,12 +123,6 @@ enum Commands {
         /// HTTP bind address when `--transport http` is selected.
         #[arg(long, default_value = "127.0.0.1:8090")]
         bind: String,
-        /// Backing storage for ephemeral uploads and virtual FAT32 SD images (`ram` uses `/dev/shm`).
-        #[arg(long, value_enum, default_value_t = UploadStorageArg::Ram)]
-        upload_storage: UploadStorageArg,
-        /// Optional base directory for disk-backed ephemeral workspaces (used with `--upload-storage disk`).
-        #[arg(long, value_name = "PATH")]
-        uploads_dir: Option<PathBuf>,
         /// Default path to the `esp-emu` binary.
         #[arg(long, default_value = "esp-emu")]
         esp_emu: PathBuf,
@@ -390,13 +363,7 @@ async fn main() -> Result<()> {
             }
             run_result?;
         }
-        Commands::Serve {
-            bind,
-            upload_storage,
-            uploads_dir,
-            esp_emu,
-            ui,
-        } => {
+        Commands::Serve { bind, esp_emu, ui } => {
             let default_ui_addr = if ui.eq_ignore_ascii_case("none") || ui.trim().is_empty() {
                 None
             } else {
@@ -407,8 +374,7 @@ async fn main() -> Result<()> {
                 boards_dir,
                 esp_emu_bin: resolve_esp_emu_bin(&esp_emu),
                 default_ui_addr,
-                upload_storage: upload_storage.into(),
-                uploads_dir,
+                temp_dir: None,
             }));
 
             serve_http_with_shutdown(&bind, server, "/mcp", async {
@@ -420,8 +386,6 @@ async fn main() -> Result<()> {
         Commands::Mcp {
             transport,
             bind,
-            upload_storage,
-            uploads_dir,
             esp_emu,
             ui,
             print_skill,
@@ -447,8 +411,7 @@ async fn main() -> Result<()> {
                 boards_dir,
                 esp_emu_bin: resolve_esp_emu_bin(&esp_emu),
                 default_ui_addr,
-                upload_storage: upload_storage.into(),
-                uploads_dir,
+                temp_dir: None,
             }));
 
             match transport {

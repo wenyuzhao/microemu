@@ -19,82 +19,42 @@ static NEXT_WORKSPACE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const MAX_FILENAME_LEN: usize = 128;
 
-/// Backing storage medium for uploaded firmware, ELFs, eFuse images, and virtual FAT32 SD cards.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum UploadStorageMode {
-    /// Store files in RAM (`/dev/shm` tmpfs on Linux; falls back to OS temp dir if unavailable).
-    #[default]
-    Ram,
-    /// Store files on disk (under configured `--uploads-dir` or OS temp dir).
-    Disk,
-}
-
-impl UploadStorageMode {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Ram => "ram",
-            Self::Disk => "disk",
-        }
+fn sanitize_label(label: &str) -> String {
+    let safe: String = label
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if safe.is_empty() {
+        "workspace".to_string()
+    } else {
+        safe
     }
 }
 
-impl fmt::Display for UploadStorageMode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for UploadStorageMode {
-    type Err = anyhow::Error;
-
-    fn from_str(s: &str) -> Result<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "ram" | "mem" | "memory" | "tmpfs" => Ok(Self::Ram),
-            "disk" | "fs" | "file" => Ok(Self::Disk),
-            other => bail!("invalid upload storage mode '{other}' (expected 'ram' or 'disk')"),
-        }
-    }
-}
-
-/// Resolve the base directory for `mode` and allocate a unique ephemeral workspace subdirectory.
-pub fn allocate_workspace_dir(
-    mode: UploadStorageMode,
-    disk_base_dir: Option<&Path>,
-    label: &str,
-) -> Result<(PathBuf, UploadStorageMode)> {
+/// Allocate a unique ephemeral subdirectory `<parent>/<safe_label>-<pid>-<seq>/`.
+pub fn allocate_temp_subdir(parent: &Path, label: &str) -> Result<PathBuf> {
     let seq = NEXT_WORKSPACE_SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
-    let safe_label: String = label
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-        .collect();
-    let dir_name = format!("microemu-{safe_label}-{pid}-{seq}");
-
-    let (base, effective_mode) = match mode {
-        UploadStorageMode::Ram => {
-            let shm = Path::new("/dev/shm");
-            if shm.is_dir() {
-                (shm.to_path_buf(), UploadStorageMode::Ram)
-            } else {
-                tracing::warn!(
-                    "/dev/shm is unavailable; falling back to OS temp dir for RAM upload storage"
-                );
-                (std::env::temp_dir(), UploadStorageMode::Ram)
-            }
-        }
-        UploadStorageMode::Disk => {
-            let base = disk_base_dir
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| std::env::temp_dir().join("microemu-uploads"));
-            (base, UploadStorageMode::Disk)
-        }
-    };
-
-    let dir = base.join(dir_name);
+    let safe_label = sanitize_label(label);
+    let dir = parent.join(format!("{safe_label}-{pid}-{seq}"));
     fs::create_dir_all(&dir)
-        .with_context(|| format!("failed to create workspace directory {}", dir.display()))?;
-    Ok((dir, effective_mode))
+        .with_context(|| format!("failed to create temporary directory {}", dir.display()))?;
+    Ok(dir)
+}
+
+/// Create a fresh unique server-owned temporary root directory:
+/// `<base_or_os_temp_dir>/microemu-server-<pid>-<seq>/`.
+pub fn create_server_temp_root(base: Option<&Path>) -> Result<PathBuf> {
+    let parent = base
+        .map(Path::to_path_buf)
+        .unwrap_or_else(std::env::temp_dir);
+    allocate_temp_subdir(&parent, "microemu-server")
 }
 
 /// Category of an uploaded or generated artifact.
@@ -188,11 +148,10 @@ impl Drop for WorkspaceDirGuard {
     }
 }
 
-/// Thread-safe store managing uploaded/generated artifacts in RAM (`tmpfs`) or on disk.
+/// Thread-safe store managing uploaded/generated artifacts inside a directory on disk.
 #[derive(Debug, Clone)]
 pub struct ArtifactStore {
     root_dir: Arc<PathBuf>,
-    storage_mode: UploadStorageMode,
     guard: Arc<WorkspaceDirGuard>,
     index: Arc<Mutex<HashMap<String, ArtifactRecord>>>,
 }
@@ -261,7 +220,6 @@ impl ArtifactStore {
         let root_arc = Arc::new(root_dir.clone());
         Ok(Self {
             root_dir: root_arc,
-            storage_mode: UploadStorageMode::Disk,
             guard: Arc::new(WorkspaceDirGuard {
                 root_dir,
                 cleanup_on_drop: false,
@@ -270,20 +228,15 @@ impl ArtifactStore {
         })
     }
 
-    /// Creates a fresh ephemeral `ArtifactStore` in RAM (`/dev/shm`) or on disk.
+    /// Creates a fresh ephemeral `ArtifactStore` in a subdirectory under `parent_dir`.
     ///
-    /// Its directory and all files inside it are deleted both when `cleanup_all()`
+    /// Its subdirectory and all files inside it are deleted both when `cleanup_all()`
     /// is called and unconditionally when the last clone is dropped.
-    pub fn new_ephemeral(
-        mode: UploadStorageMode,
-        disk_base_dir: Option<&Path>,
-        label: &str,
-    ) -> Result<Self> {
-        let (root_dir, effective_mode) = allocate_workspace_dir(mode, disk_base_dir, label)?;
+    pub fn new_ephemeral(parent_dir: &Path, label: &str) -> Result<Self> {
+        let root_dir = allocate_temp_subdir(parent_dir, label)?;
         let root_arc = Arc::new(root_dir.clone());
         Ok(Self {
             root_dir: root_arc,
-            storage_mode: effective_mode,
             guard: Arc::new(WorkspaceDirGuard {
                 root_dir,
                 cleanup_on_drop: true,
@@ -297,13 +250,7 @@ impl ArtifactStore {
         self.root_dir.as_path()
     }
 
-    /// Returns the configured backing storage mode (`ram` or `disk`).
-    pub fn storage_mode(&self) -> UploadStorageMode {
-        self.storage_mode
-    }
-
-    /// Deletes all tracked artifacts and removes the entire workspace directory
-    /// (whether backed by RAM or disk).
+    /// Deletes all tracked artifacts and removes this store's workspace directory.
     pub fn cleanup_all(&self) {
         if let Ok(mut guard) = self.index.lock() {
             guard.clear();

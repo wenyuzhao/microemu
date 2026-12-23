@@ -302,7 +302,11 @@ async fn mcp_http_post(
     let (session_id, target_server) = if contains_initialize_request(&parsed) {
         let sid = state.next_id("mcp");
         let base_config = state.base_server.sessions().config().clone();
-        let session_server = Arc::new(McpServer::new(base_config));
+        let session_server = Arc::new(McpServer::new_child(
+            base_config,
+            state.base_server.temp_root().to_path_buf(),
+            "mcp-http",
+        ));
         state
             .http_sessions
             .lock()
@@ -407,7 +411,6 @@ async fn health_handler(State(state): State<Arc<HttpState>>) -> impl IntoRespons
             "mode": state.mode,
             "version": env!("CARGO_PKG_VERSION"),
             "mcp_path": state.mcp_path,
-            "upload_storage": state.base_server.sessions().upload_storage().as_str(),
             "active_ws_sessions": state.base_server.active_ws_session_count(),
             "mcp_http_sessions": mcp_http_sessions,
             "active_session": active,
@@ -432,21 +435,27 @@ async fn skill_handler() -> impl IntoResponse {
 mod tests {
     use super::*;
     use crate::session::McpServerConfig;
-    use crate::uploads::UploadStorageMode;
     use std::path::PathBuf;
 
-    async fn test_delete_mcp_cleans_exact_workspace(
-        mode: UploadStorageMode,
-        uploads_dir: Option<PathBuf>,
-    ) {
+    #[tokio::test]
+    async fn delete_mcp_cleans_child_workspace_and_shutdown_cleans_temp_root() {
+        let parent_dir = std::env::temp_dir().join(format!(
+            "microemu-transport-temp-cleanup-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&parent_dir);
+        std::fs::create_dir_all(&parent_dir).unwrap();
+
         let base_server = Arc::new(McpServer::new(McpServerConfig {
             boards_dir: PathBuf::from("../../boards"),
             esp_emu_bin: PathBuf::from("esp-emu"),
             default_ui_addr: None,
-            upload_storage: mode,
-            uploads_dir: uploads_dir.clone(),
+            temp_dir: Some(parent_dir.clone()),
         }));
+        let temp_root = base_server.temp_root().to_path_buf();
         let base_ws = base_server.sessions().workspace_dir().to_path_buf();
+        assert!(temp_root.starts_with(&parent_dir));
+        assert!(base_ws.starts_with(&temp_root));
         let (_, state) = build_mcp_router_inner(base_server, "/mcp", "mcp");
 
         // Initialize an isolated HTTP MCP session.
@@ -473,11 +482,13 @@ mod tests {
             guard.get(&sid).unwrap().sessions().workspace_dir().to_path_buf()
         };
         assert_ne!(session_ws, base_ws);
+        assert!(session_ws.starts_with(&temp_root));
         assert!(session_ws.exists());
         let sentinel = session_ws.join("sd-card.img");
         std::fs::write(&sentinel, b"ephemeral-sd-data").unwrap();
 
-        // DELETE /mcp must remove the session workspace and sentinel file immediately.
+        // DELETE /mcp must remove the session workspace and sentinel file immediately,
+        // while keeping the server temp root and base workspace alive.
         let mut del_headers = HeaderMap::new();
         del_headers.insert(
             HeaderName::from_static(MCP_SESSION_ID_HEADER),
@@ -487,28 +498,12 @@ mod tests {
         assert_eq!(del_resp.status(), StatusCode::OK);
         assert!(!session_ws.exists(), "session workspace survived DELETE /mcp");
         assert!(!sentinel.exists(), "sentinel file survived DELETE /mcp");
+        assert!(temp_root.exists(), "server temp root must remain until shutdown");
         assert!(base_ws.exists(), "base server workspace must remain until shutdown");
 
         state.shutdown_all().await;
         assert!(!base_ws.exists(), "base server workspace survived shutdown_all");
-        if let Some(dir) = uploads_dir {
-            let _ = std::fs::remove_dir_all(dir);
-        }
-    }
-
-    #[tokio::test]
-    async fn delete_mcp_cleans_exact_ram_workspace() {
-        test_delete_mcp_cleans_exact_workspace(UploadStorageMode::Ram, None).await;
-    }
-
-    #[tokio::test]
-    async fn delete_mcp_cleans_exact_disk_workspace() {
-        let dir = std::env::temp_dir().join(format!(
-            "microemu-transport-disk-cleanup-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        test_delete_mcp_cleans_exact_workspace(UploadStorageMode::Disk, Some(dir)).await;
+        assert!(!temp_root.exists(), "server temp root survived shutdown_all");
+        let _ = std::fs::remove_dir_all(&parent_dir);
     }
 }

@@ -75,28 +75,24 @@ microemu
 
 - **`microemu serve`** — Unified HTTP server exposing the **Web UI workbench**, **stateless REST API**, **connection-scoped WebSocket session**, and **HTTP MCP**:
   ```sh
-  # Default: ephemeral RAM storage (/dev/shm) cleaned up immediately on disconnect
-  microemu serve --bind 127.0.0.1:8090 --upload-storage ram
-
-  # Optional: disk-backed ephemeral workspaces
-  microemu serve --bind 127.0.0.1:8090 --upload-storage disk --uploads-dir /tmp/microemu-uploads
+  microemu serve --bind 127.0.0.1:8090
   ```
+  - Ephemeral disk temp-dir storage: each server creates a single unique directory under the OS temp dir (`microemu-server-<pid>-<seq>/`), isolates every WebSocket, HTTP MCP, and crash-analysis workspace as a subdirectory inside it, removes each subdirectory immediately on disconnect / `DELETE /mcp` / request completion, and deletes the entire temp directory on server shutdown.
   - Web UI workbench: `http://127.0.0.1:8090/`
   - Stateless REST API: `http://127.0.0.1:8090/api` (`/api/boards`, `/api/boards/{board}`, `/api/boards/validate`, `/api/cpus`, `/api/crash/analyze`, `/api/skill`)
-  - Connection-scoped WebSocket session: `ws://127.0.0.1:8090/api/session/ws` — owns all firmware/ELF/eFuse uploads, virtual FAT32 SD card images, and the active `esp-emu` instance; disconnecting immediately stops the emulator and deletes all associated files (RAM or disk).
-  - Streamable HTTP MCP: `http://127.0.0.1:8090/mcp` — each initialized `Mcp-Session-Id` gets its own isolated ephemeral workspace; `DELETE /mcp` and server shutdown stop all sessions and delete all files (health at `/health`, skill at `/skill`).
+  - Connection-scoped WebSocket session: `ws://127.0.0.1:8090/api/session/ws` — owns all firmware/ELF/eFuse uploads, virtual FAT32 SD card images, and the active `esp-emu` instance; disconnecting immediately stops the emulator and deletes its workspace subdirectory.
+  - Streamable HTTP MCP: `http://127.0.0.1:8090/mcp` — each initialized `Mcp-Session-Id` gets its own isolated ephemeral workspace subdirectory; `DELETE /mcp` deletes that session's subdirectory, and server shutdown stops all sessions and deletes the entire server temp directory (health at `/health`, skill at `/skill`).
 
 - **`microemu mcp`** — Pure [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server + Agent Skill (`SKILL.md`) **without Web UI or REST API**:
-  - Supports `--upload-storage <ram|disk>` (default `ram`) and optional `--uploads-dir <PATH>` for `disk` mode.
-  - Cleans up all running sessions and ephemeral files on `stdio` EOF / Ctrl-C, HTTP `DELETE /mcp`, or server shutdown.
+  - Uses a single server-owned disk temp directory under the OS temp dir; cleans up per-session subdirectories on `DELETE /mcp` and deletes the entire temp directory on `stdio` EOF / Ctrl-C / server shutdown.
   - **Local `stdio` transport (default, for Claude Desktop / Cursor / Windsurf / CLI MCP clients):**
     ```sh
     microemu mcp
-    # or explicitly: microemu mcp --transport stdio --upload-storage ram
+    # or explicitly: microemu mcp --transport stdio
     ```
   - **MCP-only HTTP transport (Streamable HTTP `/mcp`, no `/` Web UI or `/api/*`):**
     ```sh
-    microemu mcp --transport http --bind 127.0.0.1:8090 --upload-storage ram
+    microemu mcp --transport http --bind 127.0.0.1:8090
     ```
   - **Print or export the shipped Agent Skill (`SKILL.md`):**
     ```sh
