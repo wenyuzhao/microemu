@@ -16,11 +16,11 @@ fn build_board(board_filename: &str) -> Machine {
 }
 
 #[tokio::test]
-async fn handle_helpers_and_screenshot_capture_on_m5stopwatch() {
-    let machine = build_board("m5stopwatch.toml");
+async fn handle_helpers_and_screenshot_capture_on_m5_stopwatch() {
+    let machine = build_board("m5-stopwatch.toml");
     let handle = machine.handle();
 
-    assert_eq!(handle.board_config().board.id, "m5stopwatch");
+    assert_eq!(handle.board_config().board.id, "m5-stopwatch");
     assert!(!handle.is_running());
     assert_eq!(handle.primary_touch_id().as_deref(), Some("touch"));
     assert_eq!(handle.display_ids(), vec!["amoled".to_string()]);
@@ -29,7 +29,7 @@ async fn handle_helpers_and_screenshot_capture_on_m5stopwatch() {
         .screenshot(None)
         .expect("screenshot call")
         .expect("primary screenshot present");
-    assert_eq!(shot.board_id, "m5stopwatch");
+    assert_eq!(shot.board_id, "m5-stopwatch");
     assert_eq!(shot.peripheral_id, "amoled");
     assert_eq!(shot.width, 468);
     assert_eq!(shot.height, 468);
@@ -99,7 +99,7 @@ async fn handle_helpers_and_screenshot_capture_on_m5stopwatch() {
 
 #[test]
 fn send_peripheral_command_validates_peripheral_id() {
-    let machine = build_board("m5stopwatch.toml");
+    let machine = build_board("m5-stopwatch.toml");
     let handle = machine.handle();
 
     let err = handle

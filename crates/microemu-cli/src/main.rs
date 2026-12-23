@@ -59,7 +59,7 @@ enum Commands {
     ListCpus,
     /// Validate and print the full peripheral & bus layout of a board TOML.
     Inspect {
-        /// Board ID (e.g. `m5stopwatch`) or path to a `.toml` file.
+        /// Board ID (e.g. `m5-stopwatch`) or path to a `.toml` file.
         board: String,
         /// Emit machine-readable JSON instead of human summary.
         #[arg(long)]
@@ -69,7 +69,7 @@ enum Commands {
     ValidateAll,
     /// Run a full emulated machine with `esp-emu` and optional live Web UI.
     Run {
-        /// Board ID (e.g. `m5papers3`, `m5papermono`, `m5papercolor`, `m5stack-chan`, `m5stopwatch`, `eegoread-a4`) or `.toml` path.
+        /// Board ID (e.g. `m5-papers3`, `m5-papermono`, `m5-papercolor`, `m5-stackchan`, `m5-stopwatch`, `eegoread-a4`) or `.toml` path.
         #[arg(short, long)]
         board: String,
         /// Path to merged flash firmware image (`.bin` or `.hex`).
@@ -283,6 +283,9 @@ async fn main() -> Result<()> {
                     "SoC:   {} ({}MB Flash, {}MB {:?} PSRAM)",
                     cfg.soc.chip, cfg.soc.flash_mb, cfg.soc.psram_mb, cfg.soc.psram_mode
                 );
+                if let Some(ref url) = cfg.board.url {
+                    println!("Docs:  {url}");
+                }
                 println!("Desc:  {}", cfg.board.description);
                 println!("Storage: {} slot(s)", cfg.storage.len());
                 println!("Peripherals ({}):", snap.peripherals.len());

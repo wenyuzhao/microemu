@@ -23,9 +23,9 @@ fn workspace_boards_dir() -> PathBuf {
 
 fn build_offline_stopwatch() -> Machine {
     let cpus = CpuBackendRegistry::with_builtins();
-    let cfg = load_board_file(&workspace_boards_dir().join("m5stopwatch.toml"))
-        .expect("load m5stopwatch.toml");
-    Machine::build_offline(cfg, &cpus).expect("build offline m5stopwatch")
+    let cfg = load_board_file(&workspace_boards_dir().join("m5-stopwatch.toml"))
+        .expect("load m5-stopwatch.toml");
+    Machine::build_offline(cfg, &cpus).expect("build offline m5-stopwatch")
 }
 
 async fn run_stdio_exchange(server: Arc<McpServer>, requests: &[Value]) -> Vec<Value> {
@@ -187,7 +187,7 @@ address = 0x68
             "jsonrpc": "2.0",
             "id": 12,
             "method": "tools/call",
-            "params": { "name": "inspect_board", "arguments": { "board": "m5stopwatch" } }
+            "params": { "name": "inspect_board", "arguments": { "board": "m5-stopwatch" } }
         }),
         // 13. validate_board_config (valid + save)
         json!({
@@ -417,7 +417,7 @@ address = 0x68
     // 12. inspect_board
     let inspect_json: Value =
         serde_json::from_str(by_id(12)["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(inspect_json["board"]["id"], "m5stopwatch");
+    assert_eq!(inspect_json["board"]["id"], "m5-stopwatch");
 
     // 13. validate_board_config valid + save_path
     let val_ok = &by_id(13)["result"];
@@ -436,7 +436,7 @@ address = 0x68
     let state_json: Value =
         serde_json::from_str(by_id(15)["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(state_json["session_id"], "offline-watch");
-    assert_eq!(state_json["board"]["id"], "m5stopwatch");
+    assert_eq!(state_json["board"]["id"], "m5-stopwatch");
     assert!(state_json["uart_lines"].is_array());
     assert!(state_json["event_log"].is_array());
 
@@ -780,7 +780,7 @@ fn skill_md_custom_board_toml_is_valid_and_has_no_mcp_setup_noise() {
         );
     }
 
-    // m5stopwatch resolution must match boards/m5stopwatch.toml (468x468).
+    // m5-stopwatch resolution must match boards/m5-stopwatch.toml (468x468).
     assert!(SKILL_MD.contains("468×468") || SKILL_MD.contains("468x468"));
     assert!(!SKILL_MD.contains("466×466") && !SKILL_MD.contains("466x466"));
 

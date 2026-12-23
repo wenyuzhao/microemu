@@ -1,8 +1,9 @@
 [board]
-id = "m5stack-chan"
+id = "m5-stackchan"
 name = "M5Stack Stack-Chan"
 manufacturer = "M5Stack"
 model = "CoreS3 + Stack-Chan Base"
+url = "https://docs.m5stack.com/en/StackChan"
 description = "ESP32-S3 AI Desktop Robot combining CoreS3 (ILI9342C, FT6336U, GC0308 camera, AW88298, ES7210, BMI270, BMM150, LTR-553, BM8563, AXP2101, AW9523) with Stack-Chan base (2x SCS0009 serial servos, PY32 IOE + 12 RGB LEDs, Si12T 3-zone touch, INA226, ST25R3916 NFC, IR TX/RX)."
 
 [soc]

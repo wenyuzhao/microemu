@@ -322,7 +322,7 @@ async fn stateless_rest_endpoints_and_removed_stateful_routes() {
     assert_eq!(skill_res.status, 200);
     assert_eq!(skill_res.text(), SKILL_MD);
 
-    // 2. /api/cpus, /api/boards, /api/boards/m5stopwatch
+    // 2. /api/cpus, /api/boards, /api/boards/m5-stopwatch
     let cpus_res = http_request(addr, "GET", "/api/cpus", &[], &[]).await;
     assert_eq!(cpus_res.status, 200);
     assert!(cpus_res.json()["cpus"].as_array().is_some());
@@ -335,13 +335,13 @@ async fn stateless_rest_endpoints_and_removed_stateful_routes() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|b| b["id"] == "m5stopwatch")
+            .any(|b| b["id"] == "m5-stopwatch")
     );
 
-    let detail_res = http_request(addr, "GET", "/api/boards/m5stopwatch", &[], &[]).await;
+    let detail_res = http_request(addr, "GET", "/api/boards/m5-stopwatch", &[], &[]).await;
     assert_eq!(detail_res.status, 200);
     let detail_json = detail_res.json();
-    assert_eq!(detail_json["board"]["id"], "m5stopwatch");
+    assert_eq!(detail_json["board"]["id"], "m5-stopwatch");
     assert!(detail_json["toml"].as_str().unwrap().contains("[board]"));
 
     // 3. Stateless POST /api/boards/validate (valid + invalid + missing)

@@ -233,7 +233,7 @@ fn cli_serve_exposes_webui_api_and_mcp_while_mcp_http_exposes_mcp_only() {
 
     let (status, body) = raw_http(serve_addr, "GET", "/api/boards", None);
     assert_eq!(status, 200);
-    assert!(body.contains("m5stopwatch"));
+    assert!(body.contains("m5-stopwatch"));
 
     let init = serde_json::to_vec(&json!({
         "jsonrpc": "2.0",
@@ -350,7 +350,7 @@ chip = "esp32s3"
         "expected env-override-board in stdout:\n{stdout}"
     );
     assert!(
-        !stdout.contains("m5stopwatch"),
+        !stdout.contains("m5-stopwatch"),
         "did not expect default ./boards entries when MICROEMU_BOARDS_DIR is set:\n{stdout}"
     );
 
@@ -367,6 +367,6 @@ chip = "esp32s3"
 
     assert!(flag_output.status.success());
     let flag_stdout = String::from_utf8(flag_output.stdout).expect("utf8 stdout");
-    assert!(flag_stdout.contains("m5stopwatch"));
+    assert!(flag_stdout.contains("m5-stopwatch"));
     assert!(!flag_stdout.contains("env-override-board"));
 }

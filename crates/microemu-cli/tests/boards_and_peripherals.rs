@@ -24,11 +24,11 @@ fn all_six_board_tomls_load_validate_and_instantiate() {
     let ids: Vec<String> = boards.iter().map(|(_, b)| b.board.id.clone()).collect();
     for expected in [
         "eegoread-a4",
-        "m5papercolor",
-        "m5papermono",
-        "m5papers3",
-        "m5stack-chan",
-        "m5stopwatch",
+        "m5-papercolor",
+        "m5-papermono",
+        "m5-papers3",
+        "m5-stackchan",
+        "m5-stopwatch",
     ] {
         assert!(
             ids.iter().any(|id| id == expected),
@@ -37,6 +37,16 @@ fn all_six_board_tomls_load_validate_and_instantiate() {
     }
 
     for (path, cfg) in boards {
+        let url = cfg
+            .board
+            .url
+            .as_deref()
+            .unwrap_or_else(|| panic!("board {} is missing official docs url", cfg.board.id));
+        assert!(
+            url.starts_with("https://"),
+            "board {} has invalid docs url: {url}",
+            cfg.board.id
+        );
         let backend = cpus.get(&cfg.soc.chip).unwrap();
         validate_board(&cfg, backend)
             .unwrap_or_else(|e| panic!("validation failed for {}: {e}", path.display()));
@@ -847,11 +857,11 @@ fn touch_pmic_expander_sensor_wireless_and_servo_real_timing() {
 fn virtual_pin_graph_routes_pmic_and_ioe_to_downstream_peripherals() {
     let cpus = CpuBackendRegistry::with_builtins();
     let cfg = load_board_file(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../boards/m5stopwatch.toml"),
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../boards/m5-stopwatch.toml"),
     )
     .unwrap();
     let machine = Machine::build_offline(cfg, &cpus).unwrap();
     let snap = machine.handle().snapshot();
-    assert_eq!(snap.board.id, "m5stopwatch");
+    assert_eq!(snap.board.id, "m5-stopwatch");
     assert_eq!(snap.peripherals.len(), 10);
 }

@@ -1,8 +1,9 @@
 [board]
-id = "m5stopwatch"
+id = "m5-stopwatch"
 name = "M5Stack StopWatch"
 manufacturer = "M5Stack"
 model = "C152"
+url = "https://docs.m5stack.com/en/core/StopWatch"
 description = "1.75-inch circular 466x466 CO5300 QSPI AMOLED smart stopwatch with CST820 touch, BMI270 IMU, RX8130CE RTC, ES8311 codec, AW8737A speaker amp, vibration motor, M5PM1, and M5IOE1."
 
 [soc]

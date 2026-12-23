@@ -41,22 +41,22 @@ Six ESP32-S3 boards ship in `boards/`:
 
 | Board ID | Device | Display | Highlights |
 |---|---|---|---|
-| `m5papers3` | M5Stack PaperS3 | 960×540 16-gray `ed047tc1` parallel EPD | `gt911`, `bmi270`, `bm8563`, `battery-adc`, `buzzer`, SPI SD |
-| `m5papermono` | M5Stack PaperMono | 800×480 4-gray `ssd1677` SPI EPD | `ft6336`, `m5pm1`, `m5ioe1`, `ip2315`, `sx1262`, `st25r3916`, `pdm-mic`, `rx8130`, 4-bit SDMMC |
-| `m5papercolor` | M5Stack PaperColor | 400×600 Spectra 6 `ed2208` SPI EPD | `es8311`, `es7210`, `sht40`, `rx8130`, `m5pm1`, `ws2812`, `ir-transceiver`, 3 buttons |
-| `m5stack-chan` | M5Stack Stack-Chan | 320×240 `ili9342c` IPS LCD | CoreS3 (`ft6336`, `gc0308`, `aw88298`, `es7210`, `bmi270`, `bmm150`, `ltr553`, `bm8563`, `axp2101`, `aw9523`) + Base (`scs0009-bus`, `m5ioe1`, `si12t`, `ina226`, `st25r3916`, `ir-transceiver`) |
-| `m5stopwatch` | M5Stack StopWatch | 468×468 1.75" round `co5300` QSPI AMOLED | `cst820`, `bmi270`, `rx8130`, `es8311`, haptic `pwm-output`, `m5pm1`, `m5ioe1`, 2 buttons |
+| `m5-papers3` | M5Stack PaperS3 | 960×540 16-gray `ed047tc1` parallel EPD | `gt911`, `bmi270`, `bm8563`, `battery-adc`, `buzzer`, SPI SD |
+| `m5-papermono` | M5Stack PaperMono | 800×480 4-gray `ssd1677` SPI EPD | `ft6336`, `m5pm1`, `m5ioe1`, `ip2315`, `sx1262`, `st25r3916`, `pdm-mic`, `rx8130`, 4-bit SDMMC |
+| `m5-papercolor` | M5Stack PaperColor | 400×600 Spectra 6 `ed2208` SPI EPD | `es8311`, `es7210`, `sht40`, `rx8130`, `m5pm1`, `ws2812`, `ir-transceiver`, 3 buttons |
+| `m5-stackchan` | M5Stack Stack-Chan | 320×240 `ili9342c` IPS LCD | CoreS3 (`ft6336`, `gc0308`, `aw88298`, `es7210`, `bmi270`, `bmm150`, `ltr553`, `bm8563`, `axp2101`, `aw9523`) + Base (`scs0009-bus`, `m5ioe1`, `si12t`, `ina226`, `st25r3916`, `ir-transceiver`) |
+| `m5-stopwatch` | M5Stack StopWatch | 468×468 1.75" round `co5300` QSPI AMOLED | `cst820`, `bmi270`, `rx8130`, `es8311`, haptic `pwm-output`, `m5pm1`, `m5ioe1`, 2 buttons |
 | `eegoread-a4` | EEGOREAD A4 | 768×552 `uc8279c` SPI EPD | `gslx680`, `lm3630a`, `cw2015`, `battery-adc`, `bm8563`, 3 buttons, SPI SD |
 
 Inspect built-in boards and CPU backends before writing a custom board:
 - Call `list_boards` to see all discovered board IDs and paths.
 - Call `list_cpus` to see supported SoCs and reserved GPIO ranges (e.g. `esp32s3` SPI flash pins `26..=32` and OPI PSRAM pins `33..=37` when `psram_mode = "octal"`).
-- Call `inspect_board` with `{ "board": "m5stopwatch" }` or `{ "board": "/path/to/custom.toml" }` to inspect every bus, pin, and peripheral claim.
+- Call `inspect_board` with `{ "board": "m5-stopwatch" }` or `{ "board": "/path/to/custom.toml" }` to inspect every bus, pin, and peripheral claim.
 
 ### Board TOML Structure
 
 A board file consists of these top-level sections:
-- `[board]` — `id`, `name`, `manufacturer`, optional `model`, `description`.
+- `[board]` — `id`, `name`, `manufacturer`, optional `model`, optional `url` (official documentation URL), `description`.
 - `[soc]` — `chip` (`"esp32s3"`), `flash_mb` (default `16`), `psram_mb` (default `8`), `psram_mode` (`"octal" | "quad" | "none"`), `console` (default `"auto"`), `usb_otg`, `rmt_loopback` (`[[tx, rx], ...]`).
 - `[ui]` — `primary_display`, `primary_touch`, `shape` (`"rect" | "round" | "rounded-rect"`), `corner_radius`, `rotation` (`0 | 90 | 180 | 270`).
 - `[buses.i2c.<name>]` — `sda`, `scl`, `freq_hz` (default `400000`), optional `port`.
@@ -210,7 +210,7 @@ Call `start_machine` (ports for `cosim_tcp`, `control_tcp`, and `gdb_port: 0` ar
 
 ```json
 {
-  "board": "m5stopwatch",
+  "board": "m5-stopwatch",
   "firmware": "/path/to/build/merged-flash.bin",
   "elf": "/path/to/build/app.elf",
   "ui_addr": "127.0.0.1:0",
@@ -326,7 +326,7 @@ Call `start_machine` (ports for `cosim_tcp`, `control_tcp`, and `gdb_port: 0` ar
 1. Start the session with `gdb_port` (`0` auto-allocates a free TCP port, or pass an explicit port like `3333`), `gdb_halt: true`, and `elf`:
    ```json
    {
-     "board": "m5stopwatch",
+     "board": "m5-stopwatch",
      "firmware": "build/merged-flash.bin",
      "elf": "build/app.elf",
      "gdb_port": 0,

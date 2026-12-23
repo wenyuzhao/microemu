@@ -284,7 +284,7 @@ fn preformatted_esp_emu_frames_and_machine_handle_helpers() {
 
     // Test MachineHandle stderr_lines_window / push_stderr_line / last_crash / analyze_crash_with_elf
     let cpus = microemu_core::CpuBackendRegistry::with_builtins();
-    let board_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../boards/m5stopwatch.toml");
+    let board_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../boards/m5-stopwatch.toml");
     let board = microemu_config::load_board_file(&board_path).expect("load board");
     let machine = microemu_machine::Machine::build_offline(board, &cpus).expect("build offline");
     let handle = machine.handle();

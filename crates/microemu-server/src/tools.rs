@@ -105,7 +105,7 @@ pub fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "board": {
                         "type": "string",
-                        "description": "Board ID (e.g. 'm5stopwatch', 'm5papermono') or path to a .toml file."
+                        "description": "Board ID (e.g. 'm5-stopwatch', 'm5-papermono') or path to a .toml file."
                     }
                 }
             }
@@ -139,7 +139,7 @@ pub fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "board": {
                         "type": "string",
-                        "description": "Board ID (e.g. 'm5stopwatch') or path to a .toml board file."
+                        "description": "Board ID (e.g. 'm5-stopwatch') or path to a .toml board file."
                     },
                     "board_toml": {
                         "type": "string",
@@ -807,6 +807,7 @@ pub(crate) fn list_boards_json(sessions: &SessionManager) -> Result<Value> {
                 "name": cfg.board.name,
                 "manufacturer": cfg.board.manufacturer,
                 "model": cfg.board.model,
+                "url": cfg.board.url,
                 "description": cfg.board.description,
                 "chip": cfg.soc.chip,
                 "flash_mb": cfg.soc.flash_mb,

@@ -1,8 +1,9 @@
 [board]
-id = "m5papermono"
+id = "m5-papermono"
 name = "M5Stack PaperMono"
 manufacturer = "M5Stack"
 model = "C153"
+url = "https://docs.m5stack.com/en/core/PaperMono"
 description = "3.97-inch 800x480 4-gray SSD1677 E-Ink reader with frontlight, FT6336G touch, SX1262 LoRa, ST25R3916 NFC, PDM mic, BMI270, RX8130CE, M5PM1, M5IOE1, and SDMMC."
 
 [soc]

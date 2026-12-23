@@ -8,11 +8,11 @@ Each target hardware device is described purely as a declarative `.toml` configu
 
 | Board ID | Device | Display | Key Peripherals |
 |---|---|---|---|
-| `m5papers3` | **M5Stack PaperS3** | 4.7" 960×540 16-gray ED047TC1 parallel EPD | GT911 touch, BMI270 IMU, BM8563 RTC, Battery ADC + CHG_STAT, PWM Buzzer, Status LED, Power-off latch, SPI microSD |
-| `m5papermono` | **M5Stack PaperMono** | 3.97" 800×480 4-gray SSD1677 SPI EPD | FT6336G touch, Frontlight (M5PM1 PWM0), SX1262 LoRa, ST25R3916 NFC, PDM Mic, Buzzer, BMI270 IMU, RX8130CE RTC, M5PM1, IP2315 charger, M5IOE1, Composite RGB LED, 2 buttons, 4-bit SDMMC |
-| `m5papercolor` | **M5Stack PaperColor** | 4.0" 400×600 Spectra 6 (ED2208) 6-color SPI EPD | ES8311 DAC + AW8737A PA, ES7210 Mic ADC, SHT40 Temp/Humidity, RX8130CE RTC, M5PM1, 2× WS2812 RGB LEDs, IR TX, 3 tactile buttons, SPI microSD |
-| `m5stack-chan` | **M5Stack Stack-Chan** | 2.0" 320×240 ILI9342C IPS LCD | CoreS3 (FT6336U touch, GC0308 0.3MP DVP camera, AW88298 I2S amp, ES7210 mic ADC, BMI270 IMU, BMM150 mag, LTR-553 ALS/Prox, BM8563 RTC, AXP2101 PMIC, AW9523 IOE, SPI microSD) + Base (2× Feetech SCS0009 UART servos, PY32 IOE + 12× RGB LEDs, Si12T 3-zone top touch, INA226 power monitor, ST25R3916 NFC, IR TX/RX) |
-| `m5stopwatch` | **M5Stack StopWatch** | 1.75" 468×468 Round CO5300 QSPI AMOLED | CST820 touch, BMI270 IMU, RX8130CE RTC, ES8311 codec + AW8737A amp, Haptic vibration motor, M5PM1, M5IOE1, 2 side buttons |
+| `m5-papers3` | **M5Stack PaperS3** | 4.7" 960×540 16-gray ED047TC1 parallel EPD | GT911 touch, BMI270 IMU, BM8563 RTC, Battery ADC + CHG_STAT, PWM Buzzer, Status LED, Power-off latch, SPI microSD |
+| `m5-papermono` | **M5Stack PaperMono** | 3.97" 800×480 4-gray SSD1677 SPI EPD | FT6336G touch, Frontlight (M5PM1 PWM0), SX1262 LoRa, ST25R3916 NFC, PDM Mic, Buzzer, BMI270 IMU, RX8130CE RTC, M5PM1, IP2315 charger, M5IOE1, Composite RGB LED, 2 buttons, 4-bit SDMMC |
+| `m5-papercolor` | **M5Stack PaperColor** | 4.0" 400×600 Spectra 6 (ED2208) 6-color SPI EPD | ES8311 DAC + AW8737A PA, ES7210 Mic ADC, SHT40 Temp/Humidity, RX8130CE RTC, M5PM1, 2× WS2812 RGB LEDs, IR TX, 3 tactile buttons, SPI microSD |
+| `m5-stackchan` | **M5Stack Stack-Chan** | 2.0" 320×240 ILI9342C IPS LCD | CoreS3 (FT6336U touch, GC0308 0.3MP DVP camera, AW88298 I2S amp, ES7210 mic ADC, BMI270 IMU, BMM150 mag, LTR-553 ALS/Prox, BM8563 RTC, AXP2101 PMIC, AW9523 IOE, SPI microSD) + Base (2× Feetech SCS0009 UART servos, PY32 IOE + 12× RGB LEDs, Si12T 3-zone top touch, INA226 power monitor, ST25R3916 NFC, IR TX/RX) |
+| `m5-stopwatch` | **M5Stack StopWatch** | 1.75" 468×468 Round CO5300 QSPI AMOLED | CST820 touch, BMI270 IMU, RX8130CE RTC, ES8311 codec + AW8737A amp, Haptic vibration motor, M5PM1, M5IOE1, 2 side buttons |
 | `eegoread-a4` | **EEGOREAD A4** | 3.98" 768×552 UC8279C SPI EPD | GSLX680 touch (with FW upload & calibration), LM3630A dual warm/cool frontlight, CW2015 fuel gauge, Battery ADC fallback, PCF8563/BM8563 RTC, Power latch, 3 tactile buttons (Up/Down/Power), SPI microSD |
 
 ## Architecture
@@ -48,7 +48,7 @@ microemu
    ```sh
    cargo run -- list-boards
    cargo run -- validate-all
-   cargo run -- inspect m5stack-chan
+   cargo run -- inspect m5-stackchan
    ```
 
 3. Launch the unified **Web UI workbench, REST API, and MCP server**:
@@ -63,7 +63,7 @@ microemu
 
 4. Or run a single board directly from the CLI:
    ```sh
-   cargo run -- run --board m5stopwatch --firmware path/to/merged-binary.bin --ui 127.0.0.1:8080
+   cargo run -- run --board m5-stopwatch --firmware path/to/merged-binary.bin --ui 127.0.0.1:8080
    ```
 
 5. Run the full test suite (including live `esp-emu` co-simulation registration across all 6 boards):

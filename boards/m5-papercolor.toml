@@ -1,8 +1,9 @@
 [board]
-id = "m5papercolor"
+id = "m5-papercolor"
 name = "M5Stack PaperColor"
 manufacturer = "M5Stack"
 model = "C151"
+url = "https://docs.m5stack.com/en/core/PaperColor"
 description = "4.0-inch 400x600 E Ink Spectra 6 full-color e-paper kit with ES8311/ES7210 audio, SHT40 env sensor, RX8130CE RTC, M5PM1, 2x RGB LEDs, IR emitter, 3 buttons, and microSD."
 
 [soc]

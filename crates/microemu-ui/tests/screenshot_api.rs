@@ -93,7 +93,7 @@ async fn start_test_server(board_filename: &str) -> (SocketAddr, tokio::task::Jo
 
 #[tokio::test]
 async fn screenshot_endpoints_and_ui_button() {
-    let (addr, server_task) = start_test_server("m5stopwatch.toml").await;
+    let (addr, server_task) = start_test_server("m5-stopwatch.toml").await;
 
     // 1. GET /api/screenshot -> raw PNG + headers
     let resp = http_request(addr, "GET", "/api/screenshot", None, b"").await;
@@ -109,11 +109,11 @@ async fn screenshot_endpoints_and_ui_button() {
     assert_eq!(resp.headers.get("etag").map(String::as_str), Some("\"0\""));
     assert_eq!(
         resp.headers.get("content-disposition").map(String::as_str),
-        Some("inline; filename=\"m5stopwatch-amoled-gen0.png\"")
+        Some("inline; filename=\"m5-stopwatch-amoled-gen0.png\"")
     );
     assert_eq!(
         resp.headers.get("x-board-id").map(String::as_str),
-        Some("m5stopwatch")
+        Some("m5-stopwatch")
     );
     assert_eq!(
         resp.headers.get("x-display-id").map(String::as_str),
@@ -152,7 +152,7 @@ async fn screenshot_endpoints_and_ui_button() {
     assert_eq!(dl.status, 200);
     assert_eq!(
         dl.headers.get("content-disposition").map(String::as_str),
-        Some("attachment; filename=\"m5stopwatch-amoled-gen0.png\"")
+        Some("attachment; filename=\"m5-stopwatch-amoled-gen0.png\"")
     );
     assert!(dl.body.starts_with(PNG_SIG));
 
@@ -161,7 +161,7 @@ async fn screenshot_endpoints_and_ui_button() {
     assert_eq!(json_resp.status, 200);
     let val: serde_json::Value = serde_json::from_slice(&json_resp.body).expect("valid json");
     assert_eq!(val["ok"], true);
-    assert_eq!(val["board_id"], "m5stopwatch");
+    assert_eq!(val["board_id"], "m5-stopwatch");
     assert_eq!(val["peripheral_id"], "amoled");
     assert_eq!(val["width"], 468);
     assert_eq!(val["height"], 468);
@@ -279,7 +279,7 @@ async fn crash_api_reports_no_crash_and_detected_crash() {
     let cpus = CpuBackendRegistry::with_builtins();
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../boards")
-        .join("m5stopwatch.toml");
+        .join("m5-stopwatch.toml");
     let board = load_board_file(&path).expect("load board toml");
     let machine = Machine::build_offline(board, &cpus).expect("build offline machine");
     let handle = machine.handle();

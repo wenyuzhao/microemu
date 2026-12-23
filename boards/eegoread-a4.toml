@@ -1,8 +1,9 @@
 [board]
 id = "eegoread-a4"
 name = "EEGOREAD A4"
-manufacturer = "EEGO"
+manufacturer = "EEGOREAD"
 model = "A4"
+url = "https://www.eegoread.com/products/eegoread-a4"
 description = "3.98-inch 768x552 UC8279C SPI E-Ink pocket reader with GSLX680 touch, LM3630A dual warm/cool frontlight, CW2015 fuel gauge, PCF8563 RTC, SPI microSD, and 3 tactile keys."
 
 [soc]

@@ -1,8 +1,9 @@
 [board]
-id = "m5papers3"
+id = "m5-papers3"
 name = "M5Stack PaperS3"
 manufacturer = "M5Stack"
 model = "C139"
+url = "https://docs.m5stack.com/en/core/PaperS3"
 description = "4.7-inch 960x540 16-level grayscale parallel E-Ink tablet with ESP32-S3R8, GT911 touch, BMI270 IMU, BM8563 RTC, buzzer, and microSD."
 
 [soc]
