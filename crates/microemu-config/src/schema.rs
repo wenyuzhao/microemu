@@ -405,6 +405,21 @@ pub enum PeripheralSpec {
         #[serde(default = "default_battery_pct")]
         percent: u8,
     },
+    Bq27220 {
+        i2c_bus: String,
+        #[serde(default = "default_bq27220_addr")]
+        address: u8,
+        #[serde(default = "default_battery_mv")]
+        battery_mv: u16,
+        #[serde(default = "default_battery_pct")]
+        percent: u8,
+        #[serde(default = "default_bq27220_capacity_mah")]
+        design_capacity_mah: u16,
+        #[serde(default)]
+        charging: bool,
+        #[serde(default)]
+        int: Option<PinRef>,
+    },
     Ina226 {
         i2c_bus: String,
         #[serde(default = "default_ina226_addr")]
@@ -452,6 +467,15 @@ pub enum PeripheralSpec {
         i2c_bus: String,
         #[serde(default = "default_bmi270_addr")]
         address: u8,
+        #[serde(default)]
+        int1: Option<PinRef>,
+    },
+    Lsm6ds3 {
+        i2c_bus: String,
+        #[serde(default = "default_lsm6ds3_addr")]
+        address: u8,
+        #[serde(default = "default_lsm6ds3_who_am_i")]
+        who_am_i: u8,
         #[serde(default)]
         int1: Option<PinRef>,
     },
@@ -658,6 +682,12 @@ fn default_ip2315_addr() -> u8 {
 fn default_cw2015_addr() -> u8 {
     0x62
 }
+fn default_bq27220_addr() -> u8 {
+    0x55
+}
+fn default_bq27220_capacity_mah() -> u16 {
+    750
+}
 fn default_ina226_addr() -> u8 {
     0x41
 }
@@ -675,6 +705,12 @@ fn default_rx8130_addr() -> u8 {
 }
 fn default_bmi270_addr() -> u8 {
     0x68
+}
+fn default_lsm6ds3_addr() -> u8 {
+    0x6A
+}
+fn default_lsm6ds3_who_am_i() -> u8 {
+    0x6A
 }
 fn default_bmm150_addr() -> u8 {
     0x10

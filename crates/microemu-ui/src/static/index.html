@@ -235,7 +235,7 @@ function renderCards(state) {
       card.appendChild(strip);
     }
 
-    if (p.kind === 'bmi270') {
+    if (p.kind === 'bmi270' || p.kind === 'lsm6ds3') {
       const row = document.createElement('div');
       row.className = 'row';
       for (const [lbl, ax, ay, az] of [['Flat',0,0,1], ['Tilt L',-0.8,0,0.6], ['Tilt R',0.8,0,0.6], ['Face Down',0,0,-1]]) {

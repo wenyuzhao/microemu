@@ -371,6 +371,12 @@ pub fn validate_board(cfg: &BoardConfig, cpu: &dyn CpuBackend) -> Result<()> {
                 i2c_bus,
                 address,
                 int,
+            }
+            | PeripheralSpec::Bq27220 {
+                i2c_bus,
+                address,
+                int,
+                ..
             } => {
                 check_i2c(i2c_bus, *address, pid)?;
                 if let Some(pin) = int {
@@ -381,6 +387,12 @@ pub fn validate_board(cfg: &BoardConfig, cpu: &dyn CpuBackend) -> Result<()> {
                 i2c_bus,
                 address,
                 int1,
+            }
+            | PeripheralSpec::Lsm6ds3 {
+                i2c_bus,
+                address,
+                int1,
+                ..
             } => {
                 check_i2c(i2c_bus, *address, pid)?;
                 if let Some(pin) = int1 {

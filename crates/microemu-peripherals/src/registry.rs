@@ -3,9 +3,9 @@ use crate::audio::{Aw88298, Buzzer, Es7210, Es8311, PdmMic};
 use crate::camera::Gc0308;
 use crate::display::{Co5300, Ed047tc1, Ed2208, Ili9342c, Ssd1677, Uc8279c};
 use crate::expander::{Aw9523, M5ioe1};
-use crate::pmic::{Axp2101, Cw2015, Ina226, Ip2315, M5pm1};
+use crate::pmic::{Axp2101, Bq27220, Cw2015, Ina226, Ip2315, M5pm1};
 use crate::rtc::{Bm8563, Rx8130};
-use crate::sensor::{BatteryAdc, Bmi270, Bmm150, Ltr553, Sht40};
+use crate::sensor::{BatteryAdc, Bmi270, Bmm150, Lsm6ds3, Ltr553, Sht40};
 use crate::touch::{Cst820, Ft6336, Gslx680, Gt911, Si12t};
 use crate::wireless::{IrTransceiver, St25r3916, Sx1262};
 use anyhow::{Context, Result};
@@ -344,6 +344,28 @@ pub fn build_peripheral(cfg: &PeripheralConfig, buses: &BusMap) -> Result<Box<dy
                 *percent,
             ))
         }
+        PeripheralSpec::Bq27220 {
+            i2c_bus,
+            address,
+            battery_mv,
+            percent,
+            design_capacity_mah,
+            charging,
+            int,
+        } => {
+            let b = get_i2c(i2c_bus)?;
+            Box::new(Bq27220::new(
+                id,
+                *address,
+                b.sda,
+                b.scl,
+                *battery_mv,
+                *percent,
+                *design_capacity_mah,
+                *charging,
+                int.clone(),
+            ))
+        }
         PeripheralSpec::Ina226 {
             i2c_bus,
             address,
@@ -403,6 +425,22 @@ pub fn build_peripheral(cfg: &PeripheralConfig, buses: &BusMap) -> Result<Box<dy
         } => {
             let b = get_i2c(i2c_bus)?;
             Box::new(Bmi270::new(id, *address, b.sda, b.scl, int1.clone()))
+        }
+        PeripheralSpec::Lsm6ds3 {
+            i2c_bus,
+            address,
+            who_am_i,
+            int1,
+        } => {
+            let b = get_i2c(i2c_bus)?;
+            Box::new(Lsm6ds3::new(
+                id,
+                *address,
+                b.sda,
+                b.scl,
+                *who_am_i,
+                int1.clone(),
+            ))
         }
         PeripheralSpec::Bmm150 { i2c_bus, address } => {
             let b = get_i2c(i2c_bus)?;

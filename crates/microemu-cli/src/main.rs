@@ -54,7 +54,7 @@ enum Commands {
     ValidateAll,
     /// Run a full emulated machine with `esp-emu` and optional live Web UI.
     Run {
-        /// Board ID (e.g. `m5-papers3`, `m5-papermono`, `m5-papercolor`, `m5-stackchan`, `m5-stopwatch`, `eegoread-a4`) or `.toml` path.
+        /// Board ID (e.g. `m5-papers3`, `m5-papermono`, `m5-papercolor`, `m5-stackchan`, `m5-stopwatch`, `eegoread-a4`, `seeed-sticky`) or `.toml` path.
         #[arg(short, long)]
         board: String,
         /// Path to merged flash firmware image (`.bin` or `.hex`).

@@ -10,7 +10,7 @@ use tokio::process::Command;
 
 /// Live end-to-end integration test against the real `espressif/esp-emulator` binary!
 /// Spawns `esp-emu --chip esp32s3 --strap-mode 0x02` (boots the real ESP32-S3 mask ROM),
-/// verifies `--control-tcp` ping, and registers EVERY peripheral of ALL 6 boards over
+/// verifies `--control-tcp` ping, and registers EVERY peripheral of ALL 7 boards over
 /// `--cosim-tcp` to prove 100% protocol compatibility and zero hardware claim conflicts.
 #[tokio::test]
 async fn live_esp_emu_registers_all_six_boards_cleanly() {
@@ -32,7 +32,7 @@ async fn live_esp_emu_registers_all_six_boards_cleanly() {
     let cpus = CpuBackendRegistry::with_builtins();
     let boards = discover_boards(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../boards"))
         .expect("discover boards/");
-    assert_eq!(boards.len(), 6);
+    assert_eq!(boards.len(), 7);
 
     for (idx, (_path, cfg)) in boards.into_iter().enumerate() {
         let cosim_port = 15600 + (idx as u16) * 2;

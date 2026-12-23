@@ -38,7 +38,7 @@ Useful MCP resources: `skill://microemu/SKILL.md`, `microemu://boards`, `microem
 
 ### Built-In Boards
 
-Six ESP32-S3 boards ship in `boards/`:
+Seven ESP32-S3 boards ship in `boards/`:
 
 | Board ID | Device | Display | Highlights |
 |---|---|---|---|
@@ -48,6 +48,7 @@ Six ESP32-S3 boards ship in `boards/`:
 | `m5-stackchan` | M5Stack Stack-Chan | 320×240 `ili9342c` IPS LCD | CoreS3 (`ft6336`, `gc0308`, `aw88298`, `es7210`, `bmi270`, `bmm150`, `ltr553`, `bm8563`, `axp2101`, `aw9523`) + Base (`scs0009-bus`, `m5ioe1`, `si12t`, `ina226`, `st25r3916`, `ir-transceiver`) |
 | `m5-stopwatch` | M5Stack StopWatch | 468×468 1.75" round `co5300` QSPI AMOLED | `cst820`, `bmi270`, `rx8130`, `es8311`, haptic `pwm-output`, `m5pm1`, `m5ioe1`, 2 buttons |
 | `eegoread-a4` | EEGOREAD A4 | 768×552 `uc8279c` SPI EPD | `gslx680`, `lm3630a`, `cw2015`, `battery-adc`, `bm8563`, 3 buttons, SPI SD |
+| `seeed-sticky` | Seeed Studio reTerminal Sticky | 800×480 4-gray `ssd1677` SPI EPD | `gt911`, `bq27220`, `lsm6ds3`, `sht40`, `bm8563`, `pdm-mic`, `buzzer`, 3 buttons, SPI SD |
 
 Inspect built-in boards and CPU backends before writing a custom board:
 - Call `list_boards` to see all discovered board IDs and paths.
@@ -76,14 +77,14 @@ Any pin field accepting `PinRef` supports either:
 
 `microemu-machine` automatically builds the Virtual Expander Pin Graph so firmware writes to `m5ioe1`, `m5pm1`, or `aw9523` propagate directly to downstream displays, touch controllers, codecs, buttons, LEDs, and wireless ICs.
 
-### Supported Peripheral `type` Reference (All 40 IC Models)
+### Supported Peripheral `type` Reference (All 42 IC Models)
 
 - **Displays (6)**: `ed047tc1` (parallel 16-gray EPD), `ssd1677` (SPI 4-gray EPD), `ed2208` (SPI Spectra 6 color EPD), `uc8279c` (SPI EPD), `co5300` (QSPI AMOLED), `ili9342c` (SPI IPS LCD)
 - **Touch Controllers (5)**: `gt911`, `ft6336`, `cst820`, `gslx680`, `si12t`
-- **PMICs, Chargers & Power Monitors (5)**: `m5pm1`, `axp2101`, `ip2315`, `cw2015`, `ina226`
+- **PMICs, Chargers & Power Monitors (6)**: `m5pm1`, `axp2101`, `ip2315`, `cw2015`, `bq27220`, `ina226`
 - **I/O Expanders (2)**: `m5ioe1`, `aw9523`
 - **RTCs (2)**: `bm8563`, `rx8130`
-- **Sensors (5)**: `bmi270`, `bmm150`, `sht40`, `ltr553`, `battery-adc`
+- **Sensors (6)**: `bmi270`, `lsm6ds3`, `bmm150`, `sht40`, `ltr553`, `battery-adc`
 - **Audio (5)**: `es8311`, `es7210`, `aw88298`, `pdm-mic`, `buzzer`
 - **Wireless & Optical (3)**: `sx1262`, `st25r3916`, `ir-transceiver`
 - **Actuators, Frontlights, LEDs & Buttons (6)**: `scs0009-bus`, `ws2812`, `lm3630a`, `pwm-output`, `rgb-composite-led`, `button`

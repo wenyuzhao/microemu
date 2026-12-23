@@ -409,8 +409,11 @@ impl Peripheral for Ssd1677 {
                 PinRef::Expander { device, pin } => virtual_inputs.push((device.clone(), *pin)),
             }
         }
-        if let Some(PinRef::Expander { device, pin }) = &self.power {
-            virtual_inputs.push((device.clone(), *pin));
+        if let Some(ref p) = self.power {
+            match p {
+                PinRef::Mcu(g) => gpio.watch_pins.push(*g),
+                PinRef::Expander { device, pin } => virtual_inputs.push((device.clone(), *pin)),
+            }
         }
         BusClaims {
             spi: vec![SpiClaimSpec {
@@ -494,6 +497,9 @@ impl Peripheral for Ssd1677 {
     ) {
         if self.rst == Some(PinRef::Mcu(pin)) && !high {
             self.soft_reset(sim_time_ns, actions);
+        }
+        if self.power == Some(PinRef::Mcu(pin)) {
+            self.powered = high;
         }
     }
 

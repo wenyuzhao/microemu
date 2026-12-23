@@ -14,6 +14,7 @@ Modular, full-machine ESP32 emulator built on [`espressif/esp-emulator`](https:/
 | [`m5-stackchan`](boards/m5-stackchan.toml) | [M5Stack Stack-Chan](https://docs.m5stack.com/en/StackChan) | `esp32s3` |
 | [`m5-stopwatch`](boards/m5-stopwatch.toml) | [M5Stack StopWatch](https://docs.m5stack.com/en/core/StopWatch) | `esp32s3` |
 | [`eegoread-a4`](boards/eegoread-a4.toml) | [EEGOREAD A4](https://www.eegoread.com/products/eegoread-a4) | `esp32s3` |
+| [`seeed-sticky`](boards/seeed-sticky.toml) | [Seeed Studio reTerminal Sticky](https://github.com/Seeed-Projects/OSHW-reTerminal-Sticky) | `esp32s3` |
 
 ## Quick Start
 

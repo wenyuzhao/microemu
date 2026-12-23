@@ -9,15 +9,15 @@ use microemu_peripherals::audio::{Aw88298, Es7210, Es8311};
 use microemu_peripherals::camera::Gc0308;
 use microemu_peripherals::display::{Co5300, Ed047tc1, Ed2208, Ili9342c, Ssd1677, Uc8279c};
 use microemu_peripherals::expander::{Aw9523, M5ioe1};
-use microemu_peripherals::pmic::{Axp2101, Cw2015, Ina226, Ip2315, M5pm1};
+use microemu_peripherals::pmic::{Axp2101, Bq27220, Cw2015, Ina226, Ip2315, M5pm1};
 use microemu_peripherals::rtc::{Bm8563, Rx8130};
-use microemu_peripherals::sensor::{Bmi270, Bmm150, Ltr553, Sht40};
+use microemu_peripherals::sensor::{Bmi270, Bmm150, Lsm6ds3, Ltr553, Sht40};
 use microemu_peripherals::touch::{Cst820, Ft6336, Gslx680, Gt911, Si12t};
 use microemu_peripherals::wireless::{IrTransceiver, St25r3916, Sx1262};
 use std::path::Path;
 
 #[test]
-fn all_six_board_tomls_load_validate_and_instantiate() {
+fn all_board_tomls_load_validate_and_instantiate() {
     let cpus = CpuBackendRegistry::with_builtins();
     let boards = discover_boards(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../boards"))
         .expect("discover boards/");
@@ -29,6 +29,7 @@ fn all_six_board_tomls_load_validate_and_instantiate() {
         "m5-papers3",
         "m5-stackchan",
         "m5-stopwatch",
+        "seeed-sticky",
     ] {
         assert!(
             ids.iter().any(|id| id == expected),
@@ -60,6 +61,14 @@ fn all_six_board_tomls_load_validate_and_instantiate() {
         );
         let png = machine.handle().primary_frame_png().unwrap().unwrap();
         assert!(png.1.starts_with(&[0x89, b'P', b'N', b'G']));
+        if cfg.board.id == "seeed-sticky" {
+            let disp = snap.display.unwrap();
+            assert_eq!(disp.width, 800);
+            assert_eq!(disp.height, 480);
+            let w = u32::from_be_bytes([png.1[16], png.1[17], png.1[18], png.1[19]]);
+            let h = u32::from_be_bytes([png.1[20], png.1[21], png.1[22], png.1[23]]);
+            assert_eq!((w, h), (800, 480));
+        }
     }
 }
 
@@ -976,4 +985,296 @@ fn virtual_pin_graph_routes_pmic_and_ioe_to_downstream_peripherals() {
     let snap = machine.handle().snapshot();
     assert_eq!(snap.board.id, "m5-stopwatch");
     assert_eq!(snap.peripherals.len(), 10);
+}
+
+#[test]
+fn bq27220_protocol_control_subcmds_dm_and_host_command() {
+    let i2c_at = |write: Vec<u8>, read_len: usize| I2cTransferRequest {
+        address: 0x55,
+        sda: 1,
+        scl: 0,
+        write,
+        read_len,
+        sim_time_ns: 0,
+    };
+    let read_u16 = |dev: &mut Bq27220, reg: u8, actions: &mut Vec<PeripheralAction>| -> u16 {
+        let b = dev.on_i2c(&i2c_at(vec![reg], 2), actions).unwrap();
+        u16::from_le_bytes([b[0], b[1]])
+    };
+
+    let mut actions = Vec::new();
+    let mut fg = Bq27220::new(
+        "fg".into(),
+        0x55,
+        1,
+        0,
+        4050,
+        85,
+        750,
+        false,
+        Some(PinRef::Mcu(9)),
+    );
+    assert_eq!(fg.claims().gpio.drive_pins, vec![9]);
+
+    // Standard registers (16-bit LE)
+    assert_eq!(read_u16(&mut fg, 0x06, &mut actions), 2982); // 25.05 °C
+    assert_eq!(read_u16(&mut fg, 0x08, &mut actions), 4050); // Voltage
+    let status = read_u16(&mut fg, 0x0A, &mut actions);
+    assert_ne!(status & (1 << 0), 0); // DSG
+    assert_ne!(status & (1 << 3), 0); // BATTPRES
+    assert_eq!(status & (1 << 9), 0); // !FC
+    assert_eq!(read_u16(&mut fg, 0x0C, &mut actions) as i16, -80);
+    assert_eq!(read_u16(&mut fg, 0x10, &mut actions), 637); // 750 * 85 / 100
+    assert_eq!(read_u16(&mut fg, 0x12, &mut actions), 750);
+    assert_eq!(read_u16(&mut fg, 0x14, &mut actions) as i16, -80);
+    assert_ne!(read_u16(&mut fg, 0x16, &mut actions), 0xFFFF);
+    assert_eq!(read_u16(&mut fg, 0x18, &mut actions), 0xFFFF);
+    assert_eq!(read_u16(&mut fg, 0x1A, &mut actions) as i16, -10);
+    assert_eq!(read_u16(&mut fg, 0x1E, &mut actions) as i16, -250);
+    assert_eq!(read_u16(&mut fg, 0x28, &mut actions), 2982);
+    assert_eq!(read_u16(&mut fg, 0x2A, &mut actions), 1);
+    assert_eq!(read_u16(&mut fg, 0x2C, &mut actions), 85);
+    assert_eq!(read_u16(&mut fg, 0x2E, &mut actions), 100);
+    assert_eq!(read_u16(&mut fg, 0x30, &mut actions), 4200);
+    assert_eq!(read_u16(&mut fg, 0x32, &mut actions), 500);
+    assert_eq!(read_u16(&mut fg, 0x3C, &mut actions), 750);
+
+    // Control DEVICE_NUMBER (0x0001) -> MAC_DATA (0x40) = 0x0220 ([0x20, 0x02])
+    fg.on_i2c(&i2c_at(vec![0x00, 0x01, 0x00], 0), &mut actions);
+    let mac = fg.on_i2c(&i2c_at(vec![0x40], 2), &mut actions).unwrap();
+    assert_eq!(mac, vec![0x20, 0x02]);
+    assert_eq!(u16::from_le_bytes([mac[0], mac[1]]), 0x0220);
+    assert_eq!(
+        fg.on_i2c(&i2c_at(vec![0x61], 1), &mut actions).unwrap(),
+        vec![4]
+    );
+    let expected_sum = !(0x01u8
+        .wrapping_add(0x00)
+        .wrapping_add(0x20)
+        .wrapping_add(0x02));
+    assert_eq!(
+        fg.on_i2c(&i2c_at(vec![0x60], 1), &mut actions).unwrap(),
+        vec![expected_sum]
+    );
+
+    // FW_VERSION (0x0002) and HW_VERSION (0x0003)
+    fg.on_i2c(&i2c_at(vec![0x00, 0x02, 0x00], 0), &mut actions);
+    assert_eq!(read_u16(&mut fg, 0x40, &mut actions), 0x0001);
+    fg.on_i2c(&i2c_at(vec![0x00, 0x03, 0x00], 0), &mut actions);
+    assert_eq!(read_u16(&mut fg, 0x40, &mut actions), 0x0001);
+
+    // Initial OperationStatus: INITCOMP (bit 7) + SEALED (SEC = 0b11 << 1)
+    let op_sealed = read_u16(&mut fg, 0x3A, &mut actions);
+    assert_ne!(op_sealed & (1 << 7), 0);
+    assert_eq!((op_sealed >> 1) & 0x03, 0b11);
+    assert_eq!(op_sealed & (1 << 10), 0);
+
+    // Unseal sequence: 0x0414 then 0x3672 -> SEC = 0b10
+    fg.on_i2c(&i2c_at(vec![0x00, 0x14, 0x04], 0), &mut actions);
+    fg.on_i2c(&i2c_at(vec![0x00, 0x72, 0x36], 0), &mut actions);
+    assert_eq!((read_u16(&mut fg, 0x3A, &mut actions) >> 1) & 0x03, 0b10);
+
+    // Enter CFGUPDATE (0x0090) -> bit 10 set
+    fg.on_i2c(&i2c_at(vec![0x00, 0x90, 0x00], 0), &mut actions);
+    assert_ne!(read_u16(&mut fg, 0x3A, &mut actions) & (1 << 10), 0);
+
+    // Data Memory read/write (0x929F = DesignCapacity, BE)
+    fg.on_i2c(&i2c_at(vec![0x3E, 0x9F, 0x92], 0), &mut actions);
+    assert_eq!(
+        fg.on_i2c(&i2c_at(vec![0x40], 2), &mut actions).unwrap(),
+        750u16.to_be_bytes().to_vec()
+    );
+    fg.on_i2c(&i2c_at(vec![0x40, 0x03, 0x20], 0), &mut actions); // 800 mAh BE
+    assert_eq!(read_u16(&mut fg, 0x3C, &mut actions), 800);
+
+    // Exit CFGUPDATE (0x0092) -> bit 10 clear
+    fg.on_i2c(&i2c_at(vec![0x00, 0x92, 0x00], 0), &mut actions);
+    assert_eq!(read_u16(&mut fg, 0x3A, &mut actions) & (1 << 10), 0);
+
+    // Full access (0xFFFF) -> SEC = 0b01, then Seal (0x0030) -> SEC = 0b11
+    fg.on_i2c(&i2c_at(vec![0x00, 0xFF, 0xFF], 0), &mut actions);
+    assert_eq!((read_u16(&mut fg, 0x3A, &mut actions) >> 1) & 0x03, 0b01);
+    fg.on_i2c(&i2c_at(vec![0x00, 0x30, 0x00], 0), &mut actions);
+    assert_eq!((read_u16(&mut fg, 0x3A, &mut actions) >> 1) & 0x03, 0b11);
+
+    // Reset (0x0041) clears CFGUPDATE and seals
+    fg.on_i2c(&i2c_at(vec![0x00, 0x90, 0x00], 0), &mut actions);
+    fg.on_i2c(&i2c_at(vec![0x00, 0x41, 0x00], 0), &mut actions);
+    let op_reset = read_u16(&mut fg, 0x3A, &mut actions);
+    assert_eq!(op_reset & (1 << 10), 0);
+    assert_eq!((op_reset >> 1) & 0x03, 0b11);
+
+    // HostCommand::SetBattery updates voltage, percent, charging, and snapshot
+    fg.on_host_command(
+        HostCommand::SetBattery {
+            voltage_mv: 4200,
+            percent: 100,
+            charging: true,
+            vbus_present: true,
+        },
+        0,
+        &mut actions,
+    );
+    assert_eq!(read_u16(&mut fg, 0x08, &mut actions), 4200);
+    assert_eq!(read_u16(&mut fg, 0x2C, &mut actions), 100);
+    assert_eq!(read_u16(&mut fg, 0x0C, &mut actions) as i16, 0); // full
+    let fc_status = read_u16(&mut fg, 0x0A, &mut actions);
+    assert_eq!(fc_status & (1 << 0), 0); // !DSG
+    assert_ne!(fc_status & (1 << 9), 0); // FC
+    assert_eq!(read_u16(&mut fg, 0x16, &mut actions), 0xFFFF);
+    assert_eq!(read_u16(&mut fg, 0x18, &mut actions), 0xFFFF);
+
+    let snap = fg.snapshot().state;
+    assert_eq!(snap["voltage_mv"], 4200);
+    assert_eq!(snap["percent"], 100);
+    assert_eq!(snap["charging"], true);
+    assert_eq!(snap["remaining_capacity_mah"], 750);
+    assert_eq!(snap["full_charge_capacity_mah"], 750);
+    assert_eq!(snap["design_capacity_mah"], 800);
+    assert_eq!(snap["temperature_c"], 25.05);
+
+    // Charging below 100% reports +350 mA and valid TimeToFull
+    fg.on_host_command(
+        HostCommand::SetBattery {
+            voltage_mv: 3900,
+            percent: 50,
+            charging: true,
+            vbus_present: true,
+        },
+        0,
+        &mut actions,
+    );
+    assert_eq!(read_u16(&mut fg, 0x0C, &mut actions) as i16, 350);
+    assert_ne!(read_u16(&mut fg, 0x18, &mut actions), 0xFFFF);
+}
+
+#[test]
+fn lsm6ds3_protocol_regs_autoincrement_and_host_command() {
+    let i2c_at = |write: Vec<u8>, read_len: usize| I2cTransferRequest {
+        address: 0x6A,
+        sda: 1,
+        scl: 0,
+        write,
+        read_len,
+        sim_time_ns: 0,
+    };
+
+    let mut actions = Vec::new();
+    let mut imu = Lsm6ds3::new("imu".into(), 0x6A, 1, 0, 0x6A, Some(PinRef::Mcu(7)));
+    assert_eq!(imu.claims().gpio.drive_pins, vec![7]);
+
+    // WHO_AM_I = 0x6A, CTRL3_C = 0x04 (IF_INC), STATUS_REG = 0x00 (both powered down)
+    assert_eq!(
+        imu.on_i2c(&i2c_at(vec![0x0F], 1), &mut actions).unwrap(),
+        vec![0x6A]
+    );
+    assert_eq!(
+        imu.on_i2c(&i2c_at(vec![0x12], 1), &mut actions).unwrap(),
+        vec![0x04]
+    );
+    assert_eq!(
+        imu.on_i2c(&i2c_at(vec![0x1E], 1), &mut actions).unwrap(),
+        vec![0x00]
+    );
+
+    // Enable XL only (104 Hz, ±2g: 0x40) -> STATUS = 0x05 (TDA | XLDA)
+    imu.on_i2c(&i2c_at(vec![0x10, 0x40], 0), &mut actions);
+    assert_eq!(
+        imu.on_i2c(&i2c_at(vec![0x1E], 1), &mut actions).unwrap(),
+        vec![0x05]
+    );
+
+    // Enable G (104 Hz, ±250 dps: 0x40) -> STATUS = 0x07 (TDA | GDA | XLDA)
+    imu.on_i2c(&i2c_at(vec![0x11, 0x40], 0), &mut actions);
+    assert_eq!(
+        imu.on_i2c(&i2c_at(vec![0x1E], 1), &mut actions).unwrap(),
+        vec![0x07]
+    );
+
+    // Default accel is (0, 0, 1.0) g at ±2g (1 / 0.000061 = 16393 LSB)
+    let xl = imu.on_i2c(&i2c_at(vec![0x28], 6), &mut actions).unwrap();
+    let ax = i16::from_le_bytes([xl[0], xl[1]]);
+    let ay = i16::from_le_bytes([xl[2], xl[3]]);
+    let az = i16::from_le_bytes([xl[4], xl[5]]);
+    assert_eq!((ax, ay), (0, 0));
+    assert!((az - 16393).abs() <= 2, "unexpected az={az}");
+
+    // HostCommand::SetImu updates accel & gyro across full-scale ranges
+    imu.on_host_command(
+        HostCommand::SetImu {
+            ax: 1.0,
+            ay: -2.0,
+            az: 0.5,
+            gx: 100.0,
+            gy: -50.0,
+            gz: 25.0,
+        },
+        0,
+        &mut actions,
+    );
+    // Switch XL to ±4g (FS_XL = 10 -> 0x48) and G to ±500 dps (FS_G = 01 -> 0x44)
+    imu.on_i2c(&i2c_at(vec![0x10, 0x48, 0x44], 0), &mut actions);
+    let burst = imu.on_i2c(&i2c_at(vec![0x20], 14), &mut actions).unwrap();
+    let temp = i16::from_le_bytes([burst[0], burst[1]]);
+    let gx = i16::from_le_bytes([burst[2], burst[3]]);
+    let gy = i16::from_le_bytes([burst[4], burst[5]]);
+    let gz = i16::from_le_bytes([burst[6], burst[7]]);
+    let ax4 = i16::from_le_bytes([burst[8], burst[9]]);
+    let ay4 = i16::from_le_bytes([burst[10], burst[11]]);
+    let az4 = i16::from_le_bytes([burst[12], burst[13]]);
+    assert_eq!(temp, 0); // 25.0 °C
+    assert!((gx as f32 - (100.0 / 0.0175)).abs() <= 2.0);
+    assert!((gy as f32 - (-50.0 / 0.0175)).abs() <= 2.0);
+    assert!((gz as f32 - (25.0 / 0.0175)).abs() <= 2.0);
+    assert!((ax4 as f32 - (1.0 / 0.000122)).abs() <= 2.0);
+    assert!((ay4 as f32 - (-2.0 / 0.000122)).abs() <= 2.0);
+    assert!((az4 as f32 - (0.5 / 0.000122)).abs() <= 2.0);
+
+    // Disable IF_INC (CTRL3_C = 0x00) -> repeated read stays on WHO_AM_I
+    imu.on_i2c(&i2c_at(vec![0x12, 0x00], 0), &mut actions);
+    assert_eq!(
+        imu.on_i2c(&i2c_at(vec![0x0F], 4), &mut actions).unwrap(),
+        vec![0x6A, 0x6A, 0x6A, 0x6A]
+    );
+
+    // SW_RESET (CTRL3_C bit 0) resets CTRL1_XL/CTRL2_G, restores IF_INC=1, self-clears bit 0
+    imu.on_i2c(&i2c_at(vec![0x12, 0x01], 0), &mut actions);
+    assert_eq!(
+        imu.on_i2c(&i2c_at(vec![0x10], 3), &mut actions).unwrap(),
+        vec![0x00, 0x00, 0x04]
+    );
+    assert_eq!(
+        imu.on_i2c(&i2c_at(vec![0x0F], 1), &mut actions).unwrap(),
+        vec![0x6A]
+    );
+
+    let snap = imu.snapshot().state;
+    assert_eq!(snap["who_am_i"], "0x6A");
+    assert_eq!(snap["accel_g"], serde_json::json!([1.0, -2.0, 0.5]));
+    assert_eq!(snap["gyro_dps"], serde_json::json!([100.0, -50.0, 25.0]));
+    assert_eq!(snap["temp_c"], 25.0);
+}
+
+#[test]
+fn ssd1677_watches_and_updates_mcu_power_pin() {
+    let mut epd = Ssd1677::new(
+        "epd".into(),
+        800,
+        480,
+        15,
+        16,
+        13,
+        Some(14),
+        Some(PinRef::Mcu(17)),
+        Some(PinRef::Mcu(18)),
+        Some(PinRef::Mcu(47)),
+    );
+    assert!(epd.claims().gpio.watch_pins.contains(&47));
+    assert_eq!(epd.snapshot().state["powered"], true);
+
+    let mut actions = Vec::new();
+    epd.on_gpio(47, false, 1_000, &mut actions);
+    assert_eq!(epd.snapshot().state["powered"], false);
+    epd.on_gpio(47, true, 2_000, &mut actions);
+    assert_eq!(epd.snapshot().state["powered"], true);
 }

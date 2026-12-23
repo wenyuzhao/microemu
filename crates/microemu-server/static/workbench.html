@@ -2550,8 +2550,8 @@ function buildPeripheralCards(peripherals) {
       card.appendChild(row);
     }
 
-    // 6) IMU (BMI270)
-    if (p.kind === 'bmi270') {
+    // 6) IMU (BMI270 / LSM6DS3)
+    if (p.kind === 'bmi270' || p.kind === 'lsm6ds3') {
       const presets = document.createElement('div');
       presets.className = 'row';
       for (const [lbl, ax, ay, az] of [
@@ -2654,7 +2654,7 @@ function buildPeripheralCards(peripherals) {
     }
 
     // 10) Battery / PMIC override controls
-    if (['battery-adc', 'axp2101', 'm5pm1', 'cw2015', 'ina226', 'ip2315'].includes(p.kind)) {
+    if (['battery-adc', 'axp2101', 'm5pm1', 'cw2015', 'bq27220', 'ina226', 'ip2315'].includes(p.kind)) {
       const row = document.createElement('div');
       row.className = 'row';
       const mvIn = makeNumInput('mV', 4050, 50);

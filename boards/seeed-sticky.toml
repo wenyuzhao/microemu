@@ -1,0 +1,164 @@
+[board]
+id = "seeed-sticky"
+name = "Seeed Studio reTerminal Sticky"
+manufacturer = "Seeed Studio"
+model = "reTerminal Sticky"
+url = "https://github.com/Seeed-Projects/OSHW-reTerminal-Sticky"
+description = "3.97-inch 800x480 4-gray SSD1677 SPI E-Ink magnetic terminal with ESP32-S3R8 (32MB Flash, 8MB Octal PSRAM), GT911 touch, SHT40, LSM6DS3TR-C IMU, PCF8563 RTC, BQ27220 fuel gauge, PDM mic, buzzer, 3 buttons, and SPI microSD."
+
+[soc]
+chip = "esp32s3"
+flash_mb = 32
+psram_mb = 8
+psram_mode = "octal"
+console = "auto"
+usb_otg = true
+
+[ui]
+primary_display = "epd"
+primary_touch = "touch"
+shape = "rect"
+rotation = 0
+
+[buses.i2c.touch]
+sda = 3
+scl = 2
+freq_hz = 400000
+port = 0
+
+[buses.i2c.sensor]
+sda = 1
+scl = 0
+freq_hz = 400000
+port = 1
+
+[buses.spi.epd]
+sclk = 13
+mosi = 14
+miso = 12
+
+[buses.i2s.pdm_mic]
+ws = 19
+data_in = 20
+
+[[storage]]
+kind = "sd-spi"
+id = "sdcard"
+spi_bus = "epd"
+cs = 8
+cd = 11
+power = 10
+power_active_low = false
+
+[network]
+wifi = true
+ble = true
+
+[[peripherals]]
+id = "epd"
+type = "ssd1677"
+spi_bus = "epd"
+width = 800
+height = 480
+cs = 15
+dc = 16
+rst = 17
+busy = 18
+power = 47
+
+[[peripherals]]
+id = "touch"
+type = "gt911"
+i2c_bus = "touch"
+address = 0x14
+width = 800
+height = 480
+int = 21
+rst = 41
+
+[[peripherals]]
+id = "touch_power"
+type = "pwm-output"
+pin = 42
+role = "power-enable"
+
+[[peripherals]]
+id = "fuel_gauge"
+type = "bq27220"
+i2c_bus = "sensor"
+address = 0x55
+battery_mv = 4050
+percent = 85
+design_capacity_mah = 750
+
+[[peripherals]]
+id = "rtc"
+type = "bm8563"
+i2c_bus = "sensor"
+address = 0x51
+
+[[peripherals]]
+id = "sht40"
+type = "sht40"
+i2c_bus = "sensor"
+address = 0x44
+temp_c = 24.5
+humidity_pct = 48.0
+
+[[peripherals]]
+id = "imu"
+type = "lsm6ds3"
+i2c_bus = "sensor"
+address = 0x6A
+int1 = 7
+
+[[peripherals]]
+id = "mic"
+type = "pdm-mic"
+i2s_bus = "pdm_mic"
+power = 38
+
+[[peripherals]]
+id = "buzzer"
+type = "buzzer"
+pin = 48
+
+[[peripherals]]
+id = "btn_ok"
+label = "Power / OK / AI"
+type = "button"
+pin = 4
+active_high = false
+
+[[peripherals]]
+id = "btn_up"
+label = "Up"
+type = "button"
+pin = 5
+active_high = false
+
+[[peripherals]]
+id = "btn_down"
+label = "Down"
+type = "button"
+pin = 6
+active_high = false
+
+[[peripherals]]
+id = "power_hold"
+type = "pwm-output"
+pin = 45
+role = "power-latch"
+
+[[peripherals]]
+id = "power_lock"
+type = "pwm-output"
+pin = 46
+role = "power-latch"
+
+[[peripherals]]
+id = "bat_chg_en"
+type = "pwm-output"
+pin = 39
+role = "charger-enable"
+active_low = true
