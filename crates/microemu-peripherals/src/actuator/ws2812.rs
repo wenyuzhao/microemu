@@ -25,7 +25,9 @@ impl Ws2812 {
     fn latch(&mut self) {
         let bytes: Vec<u8> = self
             .cur_bits
-            .as_chunks::<8>().0.iter()
+            .as_chunks::<8>()
+            .0
+            .iter()
             .map(|bits| {
                 bits.iter()
                     .enumerate()
@@ -47,7 +49,11 @@ impl Peripheral for Ws2812 {
             id: self.id.clone(),
             kind: "ws2812".to_string(),
             category: "led".to_string(),
-            description: format!("WS2812 RGB Strip ({} LEDs, GPIO {})", self.leds.len(), self.pin),
+            description: format!(
+                "WS2812 RGB Strip ({} LEDs, GPIO {})",
+                self.leds.len(),
+                self.pin
+            ),
         }
     }
 

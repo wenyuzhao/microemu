@@ -628,41 +628,117 @@ pub struct ScsServoDef {
     pub max_pos: u16,
 }
 
-fn default_gt911_addr() -> u8 { 0x14 }
-fn default_ft6336_addr() -> u8 { 0x38 }
-fn default_cst820_addr() -> u8 { 0x15 }
-fn default_gslx680_addr() -> u8 { 0x40 }
-fn default_si12t_addr() -> u8 { 0x68 }
-fn default_si12t_zones() -> u8 { 3 }
-fn default_m5pm1_addr() -> u8 { 0x6E }
-fn default_axp2101_addr() -> u8 { 0x34 }
-fn default_ip2315_addr() -> u8 { 0x75 }
-fn default_cw2015_addr() -> u8 { 0x62 }
-fn default_ina226_addr() -> u8 { 0x41 }
-fn default_m5ioe1_addr() -> u8 { 0x4F }
-fn default_aw9523_addr() -> u8 { 0x58 }
-fn default_bm8563_addr() -> u8 { 0x51 }
-fn default_rx8130_addr() -> u8 { 0x32 }
-fn default_bmi270_addr() -> u8 { 0x68 }
-fn default_bmm150_addr() -> u8 { 0x10 }
-fn default_sht40_addr() -> u8 { 0x44 }
-fn default_ltr553_addr() -> u8 { 0x23 }
-fn default_es8311_addr() -> u8 { 0x18 }
-fn default_es7210_addr() -> u8 { 0x40 }
-fn default_aw88298_addr() -> u8 { 0x36 }
-fn default_st25r3916_addr() -> u8 { 0x50 }
-fn default_lm3630a_addr() -> u8 { 0x36 }
-fn default_gc0308_addr() -> u8 { 0x21 }
-fn default_battery_mv() -> u16 { 4050 }
-fn default_battery_mah() -> u16 { 1200 }
-fn default_battery_pct() -> u8 { 85 }
-fn default_current_ma() -> i16 { 120 }
-fn default_temp_c() -> f32 { 24.5 }
-fn default_humidity() -> f32 { 48.0 }
-fn default_lux() -> f32 { 320.0 }
-fn default_divider() -> f32 { 2.0 }
-fn default_role() -> String { "led".to_string() }
-fn default_servo_zero() -> u16 { 512 }
-fn default_servo_max() -> u16 { 1023 }
-fn default_cam_w() -> u32 { 320 }
-fn default_cam_h() -> u32 { 240 }
+fn default_gt911_addr() -> u8 {
+    0x14
+}
+fn default_ft6336_addr() -> u8 {
+    0x38
+}
+fn default_cst820_addr() -> u8 {
+    0x15
+}
+fn default_gslx680_addr() -> u8 {
+    0x40
+}
+fn default_si12t_addr() -> u8 {
+    0x68
+}
+fn default_si12t_zones() -> u8 {
+    3
+}
+fn default_m5pm1_addr() -> u8 {
+    0x6E
+}
+fn default_axp2101_addr() -> u8 {
+    0x34
+}
+fn default_ip2315_addr() -> u8 {
+    0x75
+}
+fn default_cw2015_addr() -> u8 {
+    0x62
+}
+fn default_ina226_addr() -> u8 {
+    0x41
+}
+fn default_m5ioe1_addr() -> u8 {
+    0x4F
+}
+fn default_aw9523_addr() -> u8 {
+    0x58
+}
+fn default_bm8563_addr() -> u8 {
+    0x51
+}
+fn default_rx8130_addr() -> u8 {
+    0x32
+}
+fn default_bmi270_addr() -> u8 {
+    0x68
+}
+fn default_bmm150_addr() -> u8 {
+    0x10
+}
+fn default_sht40_addr() -> u8 {
+    0x44
+}
+fn default_ltr553_addr() -> u8 {
+    0x23
+}
+fn default_es8311_addr() -> u8 {
+    0x18
+}
+fn default_es7210_addr() -> u8 {
+    0x40
+}
+fn default_aw88298_addr() -> u8 {
+    0x36
+}
+fn default_st25r3916_addr() -> u8 {
+    0x50
+}
+fn default_lm3630a_addr() -> u8 {
+    0x36
+}
+fn default_gc0308_addr() -> u8 {
+    0x21
+}
+fn default_battery_mv() -> u16 {
+    4050
+}
+fn default_battery_mah() -> u16 {
+    1200
+}
+fn default_battery_pct() -> u8 {
+    85
+}
+fn default_current_ma() -> i16 {
+    120
+}
+fn default_temp_c() -> f32 {
+    24.5
+}
+fn default_humidity() -> f32 {
+    48.0
+}
+fn default_lux() -> f32 {
+    320.0
+}
+fn default_divider() -> f32 {
+    2.0
+}
+fn default_role() -> String {
+    "led".to_string()
+}
+fn default_servo_zero() -> u16 {
+    512
+}
+fn default_servo_max() -> u16 {
+    1023
+}
+fn default_cam_w() -> u32 {
+    320
+}
+fn default_cam_h() -> u32 {
+    240
+}

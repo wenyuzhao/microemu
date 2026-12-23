@@ -431,14 +431,7 @@ pub fn build_peripheral(cfg: &PeripheralConfig, buses: &BusMap) -> Result<Box<dy
             proximity,
         } => {
             let b = get_i2c(i2c_bus)?;
-            Box::new(Ltr553::new(
-                id,
-                *address,
-                b.sda,
-                b.scl,
-                *lux,
-                *proximity,
-            ))
+            Box::new(Ltr553::new(id, *address, b.sda, b.scl, *lux, *proximity))
         }
         PeripheralSpec::BatteryAdc {
             adc_pin,
@@ -555,7 +548,14 @@ pub fn build_peripheral(cfg: &PeripheralConfig, buses: &BusMap) -> Result<Box<dy
             servos,
         } => {
             let u = get_uart(uart_bus)?;
-            Box::new(Scs0009Bus::new(id, u.tx, u.rx, u.baud, power.clone(), servos))
+            Box::new(Scs0009Bus::new(
+                id,
+                u.tx,
+                u.rx,
+                u.baud,
+                power.clone(),
+                servos,
+            ))
         }
         PeripheralSpec::Ws2812 { pin, count } => Box::new(Ws2812::new(id, *pin, *count)),
         PeripheralSpec::Lm3630a {
@@ -564,25 +564,25 @@ pub fn build_peripheral(cfg: &PeripheralConfig, buses: &BusMap) -> Result<Box<dy
             enable_pin,
         } => {
             let b = get_i2c(i2c_bus)?;
-            Box::new(Lm3630a::new(
-                id,
-                *address,
-                b.sda,
-                b.scl,
-                enable_pin.clone(),
-            ))
+            Box::new(Lm3630a::new(id, *address, b.sda, b.scl, enable_pin.clone()))
         }
         PeripheralSpec::PwmOutput {
             pin,
             role,
             active_low,
         } => Box::new(PwmOutput::new(id, pin.clone(), role.clone(), *active_low)),
-        PeripheralSpec::RgbCompositeLed { red, green, blue } => {
-            Box::new(RgbCompositeLed::new(id, red.clone(), green.clone(), blue.clone()))
-        }
-        PeripheralSpec::Button { pin, active_high } => {
-            Box::new(Button::new(id, cfg.label.clone(), pin.clone(), *active_high))
-        }
+        PeripheralSpec::RgbCompositeLed { red, green, blue } => Box::new(RgbCompositeLed::new(
+            id,
+            red.clone(),
+            green.clone(),
+            blue.clone(),
+        )),
+        PeripheralSpec::Button { pin, active_high } => Box::new(Button::new(
+            id,
+            cfg.label.clone(),
+            pin.clone(),
+            *active_high,
+        )),
         PeripheralSpec::Gc0308 {
             i2c_bus,
             address,

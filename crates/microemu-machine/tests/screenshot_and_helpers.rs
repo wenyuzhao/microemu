@@ -96,14 +96,16 @@ async fn handle_helpers_and_screenshot_capture_on_m5_stopwatch() {
     assert!(err.to_string().contains("control TCP is not configured"));
 }
 
-
 #[test]
 fn send_peripheral_command_validates_peripheral_id() {
     let machine = build_board("m5-stopwatch.toml");
     let handle = machine.handle();
 
     let err = handle
-        .send_peripheral_command("nonexistent_peripheral".to_string(), HostCommand::ButtonPress)
+        .send_peripheral_command(
+            "nonexistent_peripheral".to_string(),
+            HostCommand::ButtonPress,
+        )
         .unwrap_err();
     assert!(
         err.to_string().contains("unknown peripheral"),
@@ -116,9 +118,8 @@ fn send_peripheral_command_validates_peripheral_id() {
         .expect("valid peripheral_id should enqueue command");
 
     // Lightweight display_status works without PNG encoding.
-    let (pid, generation, refresh_count, busy, sim_time_ns) = handle
-        .display_status(None)
-        .expect("primary display status");
+    let (pid, generation, refresh_count, busy, sim_time_ns) =
+        handle.display_status(None).expect("primary display status");
     assert_eq!(pid, "amoled");
     assert_eq!(generation, 0);
     assert_eq!(refresh_count, 0);

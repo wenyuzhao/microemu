@@ -146,14 +146,16 @@ impl Peripheral for Rx8130 {
                 if (0x10..=0x16).contains(&r) {
                     wrote_time = true;
                 }
-                if r == 0x1D && (b & 0x18) == 0
-                    && let Some(PinRef::Mcu(pin)) = self.int {
-                        actions.push(PeripheralAction::DriveGpio {
-                            pin,
-                            high: true,
-                            at_ns: req.sim_time_ns,
-                        });
-                    }
+                if r == 0x1D
+                    && (b & 0x18) == 0
+                    && let Some(PinRef::Mcu(pin)) = self.int
+                {
+                    actions.push(PeripheralAction::DriveGpio {
+                        pin,
+                        high: true,
+                        at_ns: req.sim_time_ns,
+                    });
+                }
             }
             if wrote_time {
                 let sec = from_bcd(self.regs[0x10] & 0x7F).min(59) as u32;
@@ -162,7 +164,10 @@ impl Peripheral for Rx8130 {
                 let day = from_bcd(self.regs[0x14] & 0x3F).clamp(1, 28) as u32;
                 let month = from_bcd(self.regs[0x15] & 0x1F).clamp(1, 12) as u32;
                 let year = 2000i32 + from_bcd(self.regs[0x16]) as i32;
-                if let Some(dt) = Local.with_ymd_and_hms(year, month, day, hour, min, sec).single() {
+                if let Some(dt) = Local
+                    .with_ymd_and_hms(year, month, day, hour, min, sec)
+                    .single()
+                {
                     self.base_epoch = dt;
                     self.base_sim_ns = req.sim_time_ns;
                 }

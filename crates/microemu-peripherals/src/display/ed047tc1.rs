@@ -219,10 +219,11 @@ impl Peripheral for Ed047tc1 {
         _actions: &mut Vec<PeripheralAction>,
     ) {
         if let HostCommand::Custom { action, .. } = cmd
-            && action == "clear" {
-                self.ink_levels.fill(0xFF);
-                self.fb.clear(0xF2, 0xF1, 0xEA);
-            }
+            && action == "clear"
+        {
+            self.ink_levels.fill(0xFF);
+            self.fb.clear(0xF2, 0xF1, 0xEA);
+        }
     }
 
     fn framebuffer(&self) -> Option<&Framebuffer> {

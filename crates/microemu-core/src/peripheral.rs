@@ -26,16 +26,35 @@ pub struct PeripheralSnapshot {
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum HostCommand {
     /// Touch panel interaction (down/move/up/tap).
-    TouchDown { x: u16, y: u16, id: u8 },
-    TouchMove { x: u16, y: u16, id: u8 },
-    TouchUp { id: u8 },
-    TouchTap { x: u16, y: u16, duration_ms: u32 },
+    TouchDown {
+        x: u16,
+        y: u16,
+        id: u8,
+    },
+    TouchMove {
+        x: u16,
+        y: u16,
+        id: u8,
+    },
+    TouchUp {
+        id: u8,
+    },
+    TouchTap {
+        x: u16,
+        y: u16,
+        duration_ms: u32,
+    },
     /// Multi-zone capacitive touch (e.g. Stack-Chan Si12T zones 0..2).
-    TouchZone { zone: u8, intensity: u8 },
+    TouchZone {
+        zone: u8,
+        intensity: u8,
+    },
     /// Physical push button control.
     ButtonPress,
     ButtonRelease,
-    ButtonClick { duration_ms: u32 },
+    ButtonClick {
+        duration_ms: u32,
+    },
     /// IMU sensor overrides (accel in g, gyro in dps).
     SetImu {
         ax: f32,
@@ -46,11 +65,21 @@ pub enum HostCommand {
         gz: f32,
     },
     /// Magnetometer override (microtesla).
-    SetMag { mx: f32, my: f32, mz: f32 },
+    SetMag {
+        mx: f32,
+        my: f32,
+        mz: f32,
+    },
     /// Temperature & humidity sensor override.
-    SetEnvironment { temp_c: f32, humidity_pct: f32 },
+    SetEnvironment {
+        temp_c: f32,
+        humidity_pct: f32,
+    },
     /// Ambient light (lux) & proximity override.
-    SetLightProx { lux: f32, proximity: u16 },
+    SetLightProx {
+        lux: f32,
+        proximity: u16,
+    },
     /// Battery state override (millivolts, percent, charging).
     SetBattery {
         voltage_mv: u16,
@@ -59,18 +88,36 @@ pub enum HostCommand {
         vbus_present: bool,
     },
     /// Inject a LoRa packet into SX1262 RX buffer and raise DIO1 IRQ.
-    LoraInjectRx { payload: Vec<u8>, rssi: i16, snr: i8 },
+    LoraInjectRx {
+        payload: Vec<u8>,
+        rssi: i16,
+        snr: i8,
+    },
     /// Present or remove an NFC tag to ST25R3916.
-    NfcTagPresent { uid: Vec<u8>, ndef_text: Option<String> },
+    NfcTagPresent {
+        uid: Vec<u8>,
+        ndef_text: Option<String>,
+    },
     NfcTagRemove,
     /// Inject an IR NEC frame (address, command) into an IR receiver.
-    IrSendNec { address: u16, command: u8 },
+    IrSendNec {
+        address: u16,
+        command: u8,
+    },
     /// Inject audio samples (PCM i16 mono) into a microphone peripheral.
-    MicInjectTone { freq_hz: f32, duration_ms: u32 },
+    MicInjectTone {
+        freq_hz: f32,
+        duration_ms: u32,
+    },
     /// Set camera synthetic pattern or raw RGB565 frame.
-    CameraSetPattern { pattern: String },
+    CameraSetPattern {
+        pattern: String,
+    },
     /// Generic JSON parameter command for extensibility.
-    Custom { action: String, args: Value },
+    Custom {
+        action: String,
+        args: Value,
+    },
 }
 
 /// Core abstraction implemented by every virtual peripheral IC in `microemu`.

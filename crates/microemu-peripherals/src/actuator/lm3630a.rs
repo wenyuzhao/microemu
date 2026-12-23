@@ -17,13 +17,7 @@ pub struct Lm3630a {
 }
 
 impl Lm3630a {
-    pub fn new(
-        id: String,
-        address: u8,
-        sda: u8,
-        scl: u8,
-        enable_pin: Option<PinRef>,
-    ) -> Self {
+    pub fn new(id: String, address: u8, sda: u8, scl: u8, enable_pin: Option<PinRef>) -> Self {
         let mut regs = [0u8; 128];
         regs[0x1F] = 0x02; // Revision ID
         Self {

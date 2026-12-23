@@ -284,7 +284,13 @@ pub fn write_file(img_path: &Path, file_path: &str, data: &[u8]) -> Result<()> {
         } else {
             vol.allocate_and_write_data(data)?
         };
-        vol.add_dir_entry(parent_cluster, &name, ATTR_ARCHIVE, first_cluster, file_size)?;
+        vol.add_dir_entry(
+            parent_cluster,
+            &name,
+            ATTR_ARCHIVE,
+            first_cluster,
+            file_size,
+        )?;
     }
 
     vol.flush()
@@ -387,7 +393,8 @@ impl Fat32Volume {
         let root_cluster = u32::from_le_bytes([bpb[44], bpb[45], bpb[46], bpb[47]]) & FAT32_MASK;
         let fsinfo_sector = u16::from_le_bytes([bpb[48], bpb[49]]);
 
-        let first_data_rel = u64::from(reserved_sectors) + u64::from(num_fats) * u64::from(fat_sectors);
+        let first_data_rel =
+            u64::from(reserved_sectors) + u64::from(num_fats) * u64::from(fat_sectors);
         if u64::from(total_sectors) <= first_data_rel {
             bail!("invalid FAT32 BPB: data region size is zero");
         }
@@ -464,10 +471,14 @@ impl Fat32Volume {
 
     fn cluster_offset(&self, cluster: u32) -> Result<u64> {
         if cluster < 2 || cluster > self.max_cluster() {
-            bail!("cluster {} out of range 2..={}", cluster, self.max_cluster());
+            bail!(
+                "cluster {} out of range 2..={}",
+                cluster,
+                self.max_cluster()
+            );
         }
-        let lba = self.first_data_sector
-            + u64::from(cluster - 2) * u64::from(self.sectors_per_cluster);
+        let lba =
+            self.first_data_sector + u64::from(cluster - 2) * u64::from(self.sectors_per_cluster);
         Ok(lba * u64::from(self.bytes_per_sector))
     }
 
@@ -559,11 +570,7 @@ impl Fat32Volume {
     fn write_cluster(&mut self, cluster: u32, data: &[u8]) -> Result<()> {
         let csize = self.cluster_size();
         if data.len() != csize {
-            bail!(
-                "write_cluster expected {} bytes, got {}",
-                csize,
-                data.len()
-            );
+            bail!("write_cluster expected {} bytes, got {}", csize, data.len());
         }
         let off = self.cluster_offset(cluster)?;
         self.file.seek(SeekFrom::Start(off))?;
@@ -747,7 +754,10 @@ impl Fat32Volume {
         Ok((chain, raw))
     }
 
-    fn parse_dir_entries(&mut self, dir_cluster: u32) -> Result<(Vec<DirEntry>, HashSet<[u8; 11]>)> {
+    fn parse_dir_entries(
+        &mut self,
+        dir_cluster: u32,
+    ) -> Result<(Vec<DirEntry>, HashSet<[u8; 11]>)> {
         let (_chain, raw) = self.read_dir_raw(dir_cluster)?;
         let total_slots = raw.len() / 32;
 
@@ -942,14 +952,30 @@ impl Fat32Volume {
         let (date, time, tenth) = current_fat_timestamp();
 
         let mut buf = vec![0u8; self.cluster_size()];
-        let dot = build_sfn_entry(*b".          ", ATTR_DIRECTORY, child_cluster, 0, date, time, tenth);
+        let dot = build_sfn_entry(
+            *b".          ",
+            ATTR_DIRECTORY,
+            child_cluster,
+            0,
+            date,
+            time,
+            tenth,
+        );
         // Per FAT32 spec, `..` points to cluster 0 when the parent is the root directory.
         let parent_ref = if parent_cluster == self.root_cluster {
             0
         } else {
             parent_cluster
         };
-        let dotdot = build_sfn_entry(*b"..         ", ATTR_DIRECTORY, parent_ref, 0, date, time, tenth);
+        let dotdot = build_sfn_entry(
+            *b"..         ",
+            ATTR_DIRECTORY,
+            parent_ref,
+            0,
+            date,
+            time,
+            tenth,
+        );
 
         buf[0..32].copy_from_slice(&dot);
         buf[32..64].copy_from_slice(&dotdot);
@@ -1008,11 +1034,7 @@ impl Fat32Volume {
         Ok(())
     }
 
-    fn delete_dir_contents(
-        &mut self,
-        dir_cluster: u32,
-        visited: &mut HashSet<u32>,
-    ) -> Result<()> {
+    fn delete_dir_contents(&mut self, dir_cluster: u32, visited: &mut HashSet<u32>) -> Result<()> {
         if dir_cluster < 2 || !visited.insert(dir_cluster) {
             return Ok(());
         }
@@ -1640,11 +1662,7 @@ fn find_or_plan_dir_slots(raw: &[u8], total_slots: usize, needed: usize) -> usiz
         }
     }
 
-    if run_len > 0 {
-        run_start
-    } else {
-        total_slots
-    }
+    if run_len > 0 { run_start } else { total_slots }
 }
 
 // ---------------------------------------------------------------------------
@@ -1703,8 +1721,7 @@ fn validate_filename(name: &str) -> Result<()> {
         bail!("FAT32 filename cannot end with a space or dot: '{name}'");
     }
     for ch in name.chars() {
-        if (ch as u32) < 0x20
-            || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        if (ch as u32) < 0x20 || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
         {
             bail!("invalid character '{}' in FAT32 filename '{}'", ch, name);
         }

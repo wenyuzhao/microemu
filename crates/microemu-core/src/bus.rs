@@ -73,7 +73,9 @@ impl Serialize for PinRef {
     {
         match self {
             PinRef::Mcu(p) => serializer.serialize_u8(*p),
-            PinRef::Expander { device, pin } => serializer.serialize_str(&format!("{device}:{pin}")),
+            PinRef::Expander { device, pin } => {
+                serializer.serialize_str(&format!("{device}:{pin}"))
+            }
         }
     }
 }
@@ -204,11 +206,7 @@ pub struct SpiTransferRequest {
 #[derive(Debug, Clone)]
 pub enum PeripheralAction {
     /// Drive a native MCU GPIO pin (`level`: true=high, false=low).
-    DriveGpio {
-        pin: u8,
-        high: bool,
-        at_ns: u64,
-    },
+    DriveGpio { pin: u8, high: bool, at_ns: u64 },
     /// Emit a timed pulse train (e.g. IR NEC signal) on a native MCU GPIO pin.
     DrivePulses {
         pin: u8,
@@ -217,11 +215,7 @@ pub enum PeripheralAction {
         at_ns: u64,
     },
     /// Drive an analog voltage (in millivolts) onto an ADC GPIO pin.
-    DriveAnalogMv {
-        pin: u8,
-        mv: u32,
-        at_ns: u64,
-    },
+    DriveAnalogMv { pin: u8, mv: u32, at_ns: u64 },
     /// Send bytes into an MCU UART RX line (e.g. SCS0009 servo reply packet).
     UartRx {
         rx_pin: u8,
@@ -244,16 +238,9 @@ pub enum PeripheralAction {
         at_ns: u64,
     },
     /// Drive the chip's EN (CHIP_PU) reset pin.
-    DriveEn {
-        high: bool,
-        at_ns: u64,
-    },
+    DriveEn { high: bool, at_ns: u64 },
     /// Propagate a virtual pin state change from an I/O expander or PMIC to downstream peripherals.
-    VirtualPinChanged {
-        device: String,
-        pin: u8,
-        high: bool,
-    },
+    VirtualPinChanged { device: String, pin: u8, high: bool },
     /// Propagate a virtual PWM duty/frequency change from an I/O expander or PMIC.
     VirtualPwmChanged {
         device: String,
@@ -262,8 +249,5 @@ pub enum PeripheralAction {
         freq_hz: u32,
     },
     /// Log a structured hardware event (for UI event log / tracing).
-    Log {
-        source: String,
-        message: String,
-    },
+    Log { source: String, message: String },
 }

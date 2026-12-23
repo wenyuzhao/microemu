@@ -168,10 +168,9 @@ impl Co5300 {
                     self.write_pixels(params);
                 }
             }
-            0x3C
-                if !params.is_empty() => {
-                    self.write_pixels(params);
-                }
+            0x3C if !params.is_empty() => {
+                self.write_pixels(params);
+            }
             _ => {}
         }
     }
@@ -228,10 +227,8 @@ impl Co5300 {
         if !self.gram_dirty {
             return;
         }
-        let lit = self.powered
-            && self.display_on
-            && !self.sleep_in
-            && sim_time_ns >= self.wake_ready_ns;
+        let lit =
+            self.powered && self.display_on && !self.sleep_in && sim_time_ns >= self.wake_ready_ns;
         if !lit {
             self.fb.rgb.fill(0);
         } else if self.brightness == 255 {
@@ -253,7 +250,10 @@ impl Peripheral for Co5300 {
             id: self.id.clone(),
             kind: "co5300".to_string(),
             category: "display".to_string(),
-            description: format!("CO5300 {}x{} QSPI AMOLED (60 Hz)", self.fb.width, self.fb.height),
+            description: format!(
+                "CO5300 {}x{} QSPI AMOLED (60 Hz)",
+                self.fb.width, self.fb.height
+            ),
         }
     }
 

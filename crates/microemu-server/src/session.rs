@@ -926,7 +926,11 @@ impl SessionManager {
 
         // Best-effort eject (ignore error if no card was previously inserted).
         let _ = ctx.handle.control_command("sd eject").await;
-        if let Err(e) = ctx.handle.control_command(&format!("sd insert {spec}")).await {
+        if let Err(e) = ctx
+            .handle
+            .control_command(&format!("sd insert {spec}"))
+            .await
+        {
             warn!(
                 session_id = %ctx.session_id,
                 spec = %spec,

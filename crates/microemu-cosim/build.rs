@@ -75,15 +75,13 @@ fn bundle_esp_emu() {
         if explicit_bin.exists() {
             println!("cargo:rerun-if-changed={}", explicit_bin.display());
             let (len, mtime_ns) = file_stat_key(&explicit_bin);
-            let source_desc = format!(
-                "env:{}:{len}:{mtime_ns}",
-                explicit_bin.display()
-            );
-            let hash = if let Some(cached_hash) = read_matching_meta(&meta_path, &gz_path, &source_desc) {
-                cached_hash
-            } else {
-                compress_and_write_meta(&explicit_bin, &gz_path, &meta_path, &source_desc)
-            };
+            let source_desc = format!("env:{}:{len}:{mtime_ns}", explicit_bin.display());
+            let hash =
+                if let Some(cached_hash) = read_matching_meta(&meta_path, &gz_path, &source_desc) {
+                    cached_hash
+                } else {
+                    compress_and_write_meta(&explicit_bin, &gz_path, &meta_path, &source_desc)
+                };
             let version_label = format!("custom:{}", explicit_bin.display());
             write_embedded_rs(&rs_path, Some((&hash, &version_label)));
             return;
@@ -127,7 +125,14 @@ fn bundle_esp_emu() {
 
     // 4. Download automatically from GitHub Releases
     let source_desc = format!("target={platform};version={version};source=release");
-    let hash = download_and_compress(&out_dir, &version, platform, &gz_path, &meta_path, &source_desc);
+    let hash = download_and_compress(
+        &out_dir,
+        &version,
+        platform,
+        &gz_path,
+        &meta_path,
+        &source_desc,
+    );
     write_embedded_rs(&rs_path, Some((&hash, &version)));
 }
 
@@ -234,9 +239,9 @@ fn compress_and_write_meta(
             hash ^= u64::from(b);
             hash = hash.wrapping_mul(FNV1A_PRIME);
         }
-        encoder
-            .write_all(&buf[..n])
-            .unwrap_or_else(|e| panic!("failed to compress esp-emu into {}: {e}", tmp_gz.display()));
+        encoder.write_all(&buf[..n]).unwrap_or_else(|e| {
+            panic!("failed to compress esp-emu into {}: {e}", tmp_gz.display())
+        });
     }
 
     let mut buf_writer = encoder
@@ -320,7 +325,8 @@ fn download_and_compress(
     let _guard = TempDirGuard(tmp_dir.clone());
 
     let archive_name = format!("esp-emu-{version}-{platform}.tar.gz");
-    let release_base = format!("https://github.com/espressif/esp-emulator/releases/download/v{version}");
+    let release_base =
+        format!("https://github.com/espressif/esp-emulator/releases/download/v{version}");
     let archive_url = format!("{release_base}/{archive_name}");
     let archive_path = tmp_dir.join(&archive_name);
 
@@ -347,13 +353,14 @@ fn download_and_compress(
         .status()
         .unwrap_or_else(|e| panic!("failed to invoke tar on {}: {e}", archive_path.display()));
     if !tar_status.success() {
-        panic!("tar failed ({tar_status}) extracting {}", archive_path.display());
+        panic!(
+            "tar failed ({tar_status}) extracting {}",
+            archive_path.display()
+        );
     }
 
     let bin_path = locate_extracted_binary(&extract_dir, version, platform).unwrap_or_else(|| {
-        panic!(
-            "could not locate esp-emu binary inside extracted archive {archive_name}"
-        )
+        panic!("could not locate esp-emu binary inside extracted archive {archive_name}")
     });
 
     compress_and_write_meta(&bin_path, gz_path, meta_path, source_desc)
@@ -373,7 +380,9 @@ fn verify_sha256_best_effort(
         .arg(&sums_url)
         .status()
     else {
-        println!("cargo:warning=curl failed while fetching {sums_url}; skipping SHA256 verification");
+        println!(
+            "cargo:warning=curl failed while fetching {sums_url}; skipping SHA256 verification"
+        );
         return;
     };
     if !status.success() {
@@ -395,13 +404,17 @@ fn verify_sha256_best_effort(
         }
     });
     let Some(expected) = expected else {
-        println!("cargo:warning={archive_name} not listed in SHA256SUMS; skipping SHA256 verification");
+        println!(
+            "cargo:warning={archive_name} not listed in SHA256SUMS; skipping SHA256 verification"
+        );
         return;
     };
 
     let actual = compute_sha256(archive_path);
     let Some(actual) = actual else {
-        println!("cargo:warning=neither sha256sum nor shasum available; skipping SHA256 verification");
+        println!(
+            "cargo:warning=neither sha256sum nor shasum available; skipping SHA256 verification"
+        );
         return;
     };
 

@@ -51,11 +51,7 @@ pub fn build_rest_router(server: Arc<McpServer>) -> Router {
 }
 
 fn json_error(status: StatusCode, msg: impl Into<String>) -> Response {
-    (
-        status,
-        Json(json!({ "ok": false, "error": msg.into() })),
-    )
-        .into_response()
+    (status, Json(json!({ "ok": false, "error": msg.into() }))).into_response()
 }
 
 struct TempDirGuard(PathBuf);
@@ -219,59 +215,64 @@ async fn api_crash_analyze(
     State(server): State<Arc<McpServer>>,
     Json(req): Json<CrashAnalyzeRequest>,
 ) -> Response {
-    let (_temp_guard, elf_path): (Option<TempDirGuard>, Option<PathBuf>) =
-        if let Some(b64) = req
-            .elf_base64
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let elf_bytes = match BASE64_STANDARD.decode(b64) {
-                Ok(b) => b,
-                Err(e) => {
-                    return json_error(
-                        StatusCode::BAD_REQUEST,
-                        format!("invalid base64 in 'elf_base64': {e}"),
-                    );
-                }
-            };
-            if elf_bytes.len() > MAX_UPLOAD_BYTES {
+    let (_temp_guard, elf_path): (Option<TempDirGuard>, Option<PathBuf>) = if let Some(b64) = req
+        .elf_base64
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let elf_bytes = match BASE64_STANDARD.decode(b64) {
+            Ok(b) => b,
+            Err(e) => {
                 return json_error(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    format!(
-                        "decoded elf_base64 exceeds maximum size of {} bytes",
-                        MAX_UPLOAD_BYTES
-                    ),
+                    StatusCode::BAD_REQUEST,
+                    format!("invalid base64 in 'elf_base64': {e}"),
                 );
             }
-            let dir = match allocate_temp_subdir(server.temp_root(), "crash") {
-                Ok(dir) => dir,
-                Err(e) => {
-                    return json_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("failed to allocate ephemeral crash dir: {e:#}"),
-                    );
-                }
-            };
-            let guard = TempDirGuard(dir.clone());
-            let path = dir.join("firmware.elf");
-            if let Err(e) = tokio::fs::write(&path, &elf_bytes).await {
+        };
+        if elf_bytes.len() > MAX_UPLOAD_BYTES {
+            return json_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                format!(
+                    "decoded elf_base64 exceeds maximum size of {} bytes",
+                    MAX_UPLOAD_BYTES
+                ),
+            );
+        }
+        let dir = match allocate_temp_subdir(server.temp_root(), "crash") {
+            Ok(dir) => dir,
+            Err(e) => {
                 return json_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("failed to write temporary ELF: {e}"),
+                    format!("failed to allocate ephemeral crash dir: {e:#}"),
                 );
             }
-            (Some(guard), Some(path))
-        } else {
-            (None, None)
         };
+        let guard = TempDirGuard(dir.clone());
+        let path = dir.join("firmware.elf");
+        if let Err(e) = tokio::fs::write(&path, &elf_bytes).await {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to write temporary ELF: {e}"),
+            );
+        }
+        (Some(guard), Some(path))
+    } else {
+        (None, None)
+    };
 
     let uart_lines = req.uart_lines;
     let stderr_lines = req.stderr_lines;
     let exit_code = req.exit_code;
 
     let res = tokio::task::spawn_blocking(move || {
-        analyze_crash(&uart_lines, &stderr_lines, exit_code, 0, elf_path.as_deref())
+        analyze_crash(
+            &uart_lines,
+            &stderr_lines,
+            exit_code,
+            0,
+            elf_path.as_deref(),
+        )
     })
     .await;
 
@@ -287,6 +288,9 @@ async fn api_crash_analyze(
             })),
         )
             .into_response(),
-        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, format!("task error: {e}")),
+        Err(e) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("task error: {e}"),
+        ),
     }
 }

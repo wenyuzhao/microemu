@@ -55,7 +55,10 @@ impl Peripheral for Ltr553 {
             id: self.id.clone(),
             kind: "ltr553".to_string(),
             category: "sensor".to_string(),
-            description: format!("LTR-553ALS Light & Proximity Sensor (0x{:02X})", self.address),
+            description: format!(
+                "LTR-553ALS Light & Proximity Sensor (0x{:02X})",
+                self.address
+            ),
         }
     }
 

@@ -108,7 +108,10 @@ impl Peripheral for Gc0308 {
             id: self.id.clone(),
             kind: "gc0308".to_string(),
             category: "camera".to_string(),
-            description: format!("GC0308 {}x{} DVP Camera (0x{:02X})", self.width, self.height, self.address),
+            description: format!(
+                "GC0308 {}x{} DVP Camera (0x{:02X})",
+                self.width, self.height, self.address
+            ),
         }
     }
 

@@ -62,21 +62,21 @@ impl Peripheral for PdmMic {
     fn tick(&mut self, sim_time_ns: u64, actions: &mut Vec<PeripheralAction>) {
         if let Some(din) = self.data_in
             && self.powered
-                && self.active
-                && !self.mic_buf.is_empty()
-                && sim_time_ns.saturating_sub(self.last_push_ns) >= 10_000_000
-            {
-                self.last_push_ns = sim_time_ns;
-                let samples = (self.mic_buf.format.sample_rate_hz / 100).max(160) as usize;
-                let pcm_bytes = self.mic_buf.drain_le_bytes(samples);
-                if !pcm_bytes.is_empty() {
-                    actions.push(PeripheralAction::I2sIn {
-                        data_in_pin: din,
-                        pcm_bytes,
-                        at_ns: sim_time_ns,
-                    });
-                }
+            && self.active
+            && !self.mic_buf.is_empty()
+            && sim_time_ns.saturating_sub(self.last_push_ns) >= 10_000_000
+        {
+            self.last_push_ns = sim_time_ns;
+            let samples = (self.mic_buf.format.sample_rate_hz / 100).max(160) as usize;
+            let pcm_bytes = self.mic_buf.drain_le_bytes(samples);
+            if !pcm_bytes.is_empty() {
+                actions.push(PeripheralAction::I2sIn {
+                    data_in_pin: din,
+                    pcm_bytes,
+                    at_ns: sim_time_ns,
+                });
             }
+        }
     }
 
     fn on_i2s_format(

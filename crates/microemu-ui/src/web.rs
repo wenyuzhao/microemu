@@ -2,8 +2,8 @@ use anyhow::Result;
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
-use axum::http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use axum::http::StatusCode;
+use axum::http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -95,7 +95,11 @@ struct ScreenshotJsonResponse {
 }
 
 impl ScreenshotJsonResponse {
-    fn from_screenshot(shot: &Screenshot, saved_path: Option<String>, include_base64: bool) -> Self {
+    fn from_screenshot(
+        shot: &Screenshot,
+        saved_path: Option<String>,
+        include_base64: bool,
+    ) -> Self {
         Self {
             ok: true,
             board_id: shot.board_id.clone(),
@@ -153,13 +157,21 @@ fn png_screenshot_response(shot: Screenshot, download: bool) -> Response {
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    insert_header(&mut headers, header::ETAG, &format!("\"{}\"", shot.generation));
+    insert_header(
+        &mut headers,
+        header::ETAG,
+        &format!("\"{}\"", shot.generation),
+    );
     insert_header(
         &mut headers,
         header::CONTENT_DISPOSITION,
         &format!("{disposition_kind}; filename=\"{filename}\""),
     );
-    insert_header(&mut headers, HeaderName::from_static("x-board-id"), &shot.board_id);
+    insert_header(
+        &mut headers,
+        HeaderName::from_static("x-board-id"),
+        &shot.board_id,
+    );
     insert_header(
         &mut headers,
         HeaderName::from_static("x-display-id"),
@@ -236,7 +248,11 @@ async fn api_screenshot_get(
     State(handle): State<MachineHandle>,
     Query(query): Query<ScreenshotQuery>,
 ) -> Response {
-    let format = query.format.as_deref().unwrap_or("png").to_ascii_lowercase();
+    let format = query
+        .format
+        .as_deref()
+        .unwrap_or("png")
+        .to_ascii_lowercase();
     if format != "png" && format != "json" {
         return json_error(
             StatusCode::BAD_REQUEST,
@@ -270,30 +286,29 @@ async fn api_screenshot_post(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let req: ScreenshotPostRequest =
-        if body.is_empty() || body.iter().all(|b| b.is_ascii_whitespace()) {
-            ScreenshotPostRequest::default()
-        } else {
-            let is_json_ct = headers
-                .get(header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.split(';').next())
-                .is_some_and(|media_type| {
-                    media_type.trim().eq_ignore_ascii_case("application/json")
-                });
-            if !is_json_ct {
-                return json_error(
-                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                    "Content-Type must be application/json",
-                );
+    let req: ScreenshotPostRequest = if body.is_empty()
+        || body.iter().all(|b| b.is_ascii_whitespace())
+    {
+        ScreenshotPostRequest::default()
+    } else {
+        let is_json_ct = headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(';').next())
+            .is_some_and(|media_type| media_type.trim().eq_ignore_ascii_case("application/json"));
+        if !is_json_ct {
+            return json_error(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "Content-Type must be application/json",
+            );
+        }
+        match serde_json::from_slice(&body) {
+            Ok(v) => v,
+            Err(e) => {
+                return json_error(StatusCode::BAD_REQUEST, format!("invalid JSON body: {e}"));
             }
-            match serde_json::from_slice(&body) {
-                Ok(v) => v,
-                Err(e) => {
-                    return json_error(StatusCode::BAD_REQUEST, format!("invalid JSON body: {e}"));
-                }
-            }
-        };
+        }
+    };
 
     let opts = ScreenshotOptions {
         display_id: req.display,
@@ -370,10 +385,7 @@ async fn api_crash(State(handle): State<MachineHandle>) -> Response {
     }
 }
 
-async fn api_reset(
-    State(handle): State<MachineHandle>,
-    Json(req): Json<ResetRequest>,
-) -> Response {
+async fn api_reset(State(handle): State<MachineHandle>, Json(req): Json<ResetRequest>) -> Response {
     match handle.reset(req.soft).await {
         Ok(msg) => (
             StatusCode::OK,

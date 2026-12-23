@@ -158,11 +158,12 @@ impl Peripheral for Gt911 {
         for c in &mut self.contacts {
             if c.active
                 && let Some(t) = c.release_at_ns
-                    && sim_time_ns >= t {
-                        c.active = false;
-                        c.release_at_ns = None;
-                        changed = true;
-                    }
+                && sim_time_ns >= t
+            {
+                c.active = false;
+                c.release_at_ns = None;
+                changed = true;
+            }
         }
         if changed {
             self.buffer_ready = true;

@@ -1,8 +1,6 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use microemu_server::{
-    McpServer, McpServerConfig, SKILL_MD, serve_http_on_listener_with_shutdown,
-};
+use microemu_server::{McpServer, McpServerConfig, SKILL_MD, serve_http_on_listener_with_shutdown};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -149,7 +147,10 @@ async fn ws_connect(addr: SocketAddr, path: &str) -> (TcpStream, Vec<u8>) {
         }
     };
     let hdr = String::from_utf8_lossy(&buf[..header_end]);
-    assert!(hdr.starts_with("HTTP/1.1 101"), "unexpected WS status: {hdr}");
+    assert!(
+        hdr.starts_with("HTTP/1.1 101"),
+        "unexpected WS status: {hdr}"
+    );
     buf.drain(0..header_end + 4);
     (stream, buf)
 }
@@ -266,7 +267,9 @@ fn rest_runtime_addr_to_elf_vma(exe: &Path, runtime_addr: u64) -> u64 {
         let mut parts = line.split_whitespace();
         let Some(range) = parts.next() else { continue };
         let _perms = parts.next();
-        let Some(offset_hex) = parts.next() else { continue };
+        let Some(offset_hex) = parts.next() else {
+            continue;
+        };
         let _dev = parts.next();
         let _inode = parts.next();
         let path = parts.collect::<Vec<_>>().join(" ");
@@ -446,7 +449,10 @@ chip = "esp32s3"
 
     let _ = shutdown_tx.send(());
     server_task.await.unwrap();
-    assert!(!temp_root.exists(), "server temp_root must be deleted on shutdown");
+    assert!(
+        !temp_root.exists(),
+        "server temp_root must be deleted on shutdown"
+    );
 }
 
 async fn run_ws_session_roundtrip(temp_base: Option<PathBuf>) {
@@ -552,7 +558,10 @@ async fn run_ws_session_roundtrip(temp_base: Option<PathBuf>) {
     )
     .await;
     let begin_reply = read_ws_json(&mut ws, &mut buf).await;
-    assert_eq!(begin_reply["ok"], true, "upload_begin failed: {begin_reply}");
+    assert_eq!(
+        begin_reply["ok"], true,
+        "upload_begin failed: {begin_reply}"
+    );
     let stream_id = begin_reply["result"]["upload_id"]
         .as_str()
         .unwrap()
@@ -694,14 +703,20 @@ async fn run_ws_session_roundtrip(temp_base: Option<PathBuf>) {
     assert!(!stream_path.exists());
     assert!(!sd_path.exists());
 
-    assert!(temp_root.exists(), "server temp_root must remain while server is running");
+    assert!(
+        temp_root.exists(),
+        "server temp_root must remain while server is running"
+    );
 
     let health_after = http_request(addr, "GET", "/health", &[], b"").await.json();
     assert_eq!(health_after["active_ws_sessions"], 0);
 
     let _ = shutdown_tx.send(());
     server_task.await.unwrap();
-    assert!(!temp_root.exists(), "server temp_root must be deleted on server shutdown");
+    assert!(
+        !temp_root.exists(),
+        "server temp_root must be deleted on server shutdown"
+    );
     if let Some(base) = temp_base {
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -714,10 +729,8 @@ async fn ws_session_ephemeral_cleanup_default_temp_dir() {
 
 #[tokio::test]
 async fn ws_session_ephemeral_cleanup_custom_temp_dir() {
-    let temp_base = std::env::temp_dir().join(format!(
-        "microemu-ws-temp-test-{}",
-        std::process::id()
-    ));
+    let temp_base =
+        std::env::temp_dir().join(format!("microemu-ws-temp-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&temp_base);
     std::fs::create_dir_all(&temp_base).unwrap();
     run_ws_session_roundtrip(Some(temp_base)).await;

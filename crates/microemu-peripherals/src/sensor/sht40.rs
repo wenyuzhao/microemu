@@ -5,8 +5,8 @@ use microemu_core::{
 use serde_json::json;
 
 const MEAS_HIGH_NS: u64 = 8_300_000; // 8.3 ms (0xFD)
-const MEAS_MED_NS: u64 = 4_500_000;  // 4.5 ms (0xF6)
-const MEAS_LOW_NS: u64 = 1_600_000;  // 1.6 ms (0xE0)
+const MEAS_MED_NS: u64 = 4_500_000; // 4.5 ms (0xF6)
+const MEAS_LOW_NS: u64 = 1_600_000; // 1.6 ms (0xE0)
 const SOFT_RESET_NS: u64 = 1_000_000; // 1.0 ms (0x94)
 
 /// Sensirion SHT40 Temperature & Humidity Sensor (0x44, CRC-8 poly 0x31, M5PaperColor).
@@ -25,14 +25,7 @@ pub struct Sht40 {
 }
 
 impl Sht40 {
-    pub fn new(
-        id: String,
-        address: u8,
-        sda: u8,
-        scl: u8,
-        temp_c: f32,
-        humidity_pct: f32,
-    ) -> Self {
+    pub fn new(id: String, address: u8, sda: u8, scl: u8, temp_c: f32, humidity_pct: f32) -> Self {
         Self {
             id,
             address,

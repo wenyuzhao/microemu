@@ -164,7 +164,10 @@ impl Peripheral for Bm8563 {
                 let day = from_bcd(self.regs[0x05] & 0x3F).clamp(1, 28) as u32;
                 let month = from_bcd(self.regs[0x07] & 0x1F).clamp(1, 12) as u32;
                 let year = 2000i32 + from_bcd(self.regs[0x08]) as i32;
-                if let Some(dt) = Local.with_ymd_and_hms(year, month, day, hour, min, sec).single() {
+                if let Some(dt) = Local
+                    .with_ymd_and_hms(year, month, day, hour, min, sec)
+                    .single()
+                {
                     self.base_epoch = dt;
                     self.base_sim_ns = req.sim_time_ns;
                 }

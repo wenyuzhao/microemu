@@ -12,8 +12,7 @@ Read the complete Agent Skill via resource `skill://microemu/SKILL.md`, prompt `
 or tool `get_skill` (sections: all, overview, configure, run, debug) before configuring custom boards \
 or running firmware.";
 
-const SKILL_UPLOAD_ROW: &str =
-    "| **Artifact Uploads** *(when available)* | `upload_artifact`, `list_uploads`, `delete_upload` |\n";
+const SKILL_UPLOAD_ROW: &str = "| **Artifact Uploads** *(when available)* | `upload_artifact`, `list_uploads`, `delete_upload` |\n";
 const SKILL_UPLOAD_ROW_ENABLED: &str =
     "| **Artifact Uploads** | `upload_artifact`, `list_uploads`, `delete_upload` |\n";
 const SKILL_UPLOAD_NOTE: &str = "Pass file paths directly for `firmware`, `elf`, `efuse`, and `sd_image`. If `upload_artifact` is available in your tool list, you can also upload files first and pass `firmware_upload_id`, `elf_upload_id`, `efuse_upload_id`, or `sd_upload_id`.";
@@ -42,10 +41,7 @@ pub fn get_skill_section(section: Option<&str>) -> String {
 /// Extract a skill section tailored to whether artifact uploads are enabled on this MCP session.
 pub fn get_skill_section_for(section: Option<&str>, allow_uploads: bool) -> String {
     let full = render_skill(allow_uploads);
-    let normalized = section
-        .unwrap_or("all")
-        .trim()
-        .to_ascii_lowercase();
+    let normalized = section.unwrap_or("all").trim().to_ascii_lowercase();
 
     let heading = match normalized.as_str() {
         "" | "all" | "full" => return full,

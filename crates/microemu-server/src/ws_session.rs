@@ -459,8 +459,9 @@ async fn dispatch_op(
             if let Some(prev) = stream_state.active_stream.take() {
                 prev.abort_and_remove().await;
             }
-            let (upload_id, safe_filename, resolved_kind, dest_path) =
-                ws_manager.artifacts().allocate_stream_target(filename, kind)?;
+            let (upload_id, safe_filename, resolved_kind, dest_path) = ws_manager
+                .artifacts()
+                .allocate_stream_target(filename, kind)?;
             let file = tokio::fs::File::create(&dest_path)
                 .await
                 .with_context(|| format!("failed to create upload file {}", dest_path.display()))?;
@@ -602,10 +603,9 @@ async fn dispatch_op(
             let path = req_str(msg, "path")?.to_string();
             let (img_path, _uid) = resolve_sd_target(ws_manager, upload_id)?
                 .ok_or_else(|| anyhow!("no SD card image attached and no upload_id provided"))?;
-            let bytes =
-                tokio::task::spawn_blocking(move || sdcard::read_file(&img_path, &path))
-                    .await
-                    .context("sd_read task panicked")??;
+            let bytes = tokio::task::spawn_blocking(move || sdcard::read_file(&img_path, &path))
+                .await
+                .context("sd_read task panicked")??;
             let size = bytes.len();
             Ok(json!({
                 "path": req_str(msg, "path")?,
@@ -643,9 +643,11 @@ async fn dispatch_op(
 
             let size = bytes.len();
             let path_for_task = path.clone();
-            tokio::task::spawn_blocking(move || sdcard::write_file(&img_path, &path_for_task, &bytes))
-                .await
-                .context("sd_write task panicked")??;
+            tokio::task::spawn_blocking(move || {
+                sdcard::write_file(&img_path, &path_for_task, &bytes)
+            })
+            .await
+            .context("sd_write task panicked")??;
             if let Some(ref uid) = resolved_uid {
                 ws_manager.artifacts().refresh_size(uid);
             }
@@ -737,8 +739,14 @@ async fn dispatch_op(
                 elf_upload_id: opt_str(msg, "elf_upload_id").map(ToOwned::to_owned),
                 efuse_upload_id: opt_str(msg, "efuse_upload_id").map(ToOwned::to_owned),
                 sd_upload_id: opt_str(msg, "sd_upload_id").map(ToOwned::to_owned),
-                gdb_port: msg.get("gdb_port").and_then(Value::as_u64).map(|v| v as u16),
-                gdb_halt: msg.get("gdb_halt").and_then(Value::as_bool).unwrap_or(false),
+                gdb_port: msg
+                    .get("gdb_port")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as u16),
+                gdb_halt: msg
+                    .get("gdb_halt")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 net: opt_str(msg, "net").map(ToOwned::to_owned),
                 wifi_ssid: opt_str(msg, "wifi_ssid").map(ToOwned::to_owned),
                 wifi_password: opt_str(msg, "wifi_password").map(ToOwned::to_owned),
@@ -796,7 +804,10 @@ async fn dispatch_op(
         "screenshot" => {
             let ctx = ws_manager.resolve_session_id(None)?;
             let display_id = opt_str(msg, "display_id");
-            let wait_idle = msg.get("wait_idle").and_then(Value::as_bool).unwrap_or(false);
+            let wait_idle = msg
+                .get("wait_idle")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let min_generation = msg.get("min_generation").and_then(Value::as_u64);
             let timeout_ms = msg
                 .get("timeout_ms")
@@ -906,7 +917,10 @@ async fn dispatch_op(
                 .get("wait_change")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let wait_idle = msg.get("wait_idle").and_then(Value::as_bool).unwrap_or(false);
+            let wait_idle = msg
+                .get("wait_idle")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let timeout_ms = msg.get("timeout_ms").and_then(Value::as_u64);
             wait_for_display_json(
                 &ctx,
@@ -927,7 +941,10 @@ async fn dispatch_op(
                 action: opt_str(msg, "action").map(ToOwned::to_owned),
                 x: msg.get("x").and_then(Value::as_u64).map(|v| v as u16),
                 y: msg.get("y").and_then(Value::as_u64).map(|v| v as u16),
-                id: msg.get("pointer_id").and_then(Value::as_u64).map(|v| v as u8),
+                id: msg
+                    .get("pointer_id")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as u8),
                 duration_ms: msg
                     .get("duration_ms")
                     .and_then(Value::as_u64)

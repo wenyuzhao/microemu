@@ -82,10 +82,7 @@ fn xtensa_guru_meditation_registers_and_backtrace_parsing() {
     assert_eq!(report.frames[2].pc, 0x4037_8abc);
     assert!(!report.symbolized);
     assert!(
-        report
-            .hint
-            .as_deref()
-            .is_some_and(|h| h.contains("--elf")),
+        report.hint.as_deref().is_some_and(|h| h.contains("--elf")),
         "expected hint mentioning --elf when unsymbolized"
     );
     assert!(report.formatted.contains("=== CRASH REPORT ==="));
@@ -110,7 +107,10 @@ fn riscv_panic_abort_assert_watchdog_stack_canary_and_exit_code() {
         .expect("should detect RISC-V panic");
     assert_eq!(rv.pc.as_deref(), Some("0x42005500"));
     assert_eq!(rv.excvaddr.as_deref(), Some("0xdeadbeef"));
-    assert_eq!(rv.registers.get("MCAUSE").map(String::as_str), Some("0x00000005"));
+    assert_eq!(
+        rv.registers.get("MCAUSE").map(String::as_str),
+        Some("0x00000005")
+    );
     assert_eq!(rv.frames.len(), 2);
     assert_eq!(rv.frames[0].pc, 0x4200_5500);
     assert_eq!(rv.frames[1].pc, 0x4200_5600);
@@ -185,8 +185,14 @@ fn real_elf_dwarf_symbolization_against_current_exe() {
     let report = analyze_crash(&uart, &[], Some(1), 2_000_000_000, Some(&exe))
         .expect("should produce symbolized crash report");
 
-    assert!(report.symbolized, "expected ELF/DWARF symbolization to succeed");
-    assert_eq!(report.elf_path.as_deref(), Some(exe.to_string_lossy().as_ref()));
+    assert!(
+        report.symbolized,
+        "expected ELF/DWARF symbolization to succeed"
+    );
+    assert_eq!(
+        report.elf_path.as_deref(),
+        Some(exe.to_string_lossy().as_ref())
+    );
     assert!(!report.frames.is_empty());
 
     let matched = report.frames.iter().any(|f| {
@@ -212,10 +218,8 @@ fn real_elf_dwarf_symbolization_against_current_exe() {
 
 #[test]
 fn discover_sibling_elf_rules() {
-    let base = std::env::temp_dir().join(format!(
-        "microemu-discover-elf-test-{}",
-        std::process::id()
-    ));
+    let base =
+        std::env::temp_dir().join(format!("microemu-discover-elf-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
 
     // Case 1: exact stem match wins even if another app elf exists
@@ -276,7 +280,12 @@ fn preformatted_esp_emu_frames_and_machine_handle_helpers() {
     assert_eq!(rep.frames[0].function.as_deref(), Some("bad_write"));
     assert_eq!(rep.frames[0].file.as_deref(), Some("src/driver.c"));
     assert_eq!(rep.frames[0].line, Some(88));
-    assert!(rep.frames[0].raw.as_deref().is_some_and(|r| r.contains("#0")));
+    assert!(
+        rep.frames[0]
+            .raw
+            .as_deref()
+            .is_some_and(|r| r.contains("#0"))
+    );
     assert_eq!(rep.frames[1].function.as_deref(), Some("app_main"));
     assert_eq!(rep.frames[1].file.as_deref(), Some("src/main.c"));
     assert_eq!(rep.frames[1].line, Some(120));
@@ -297,8 +306,13 @@ fn preformatted_esp_emu_frames_and_machine_handle_helpers() {
     assert!(handle.last_crash().is_none());
 
     let exe = std::env::current_exe().expect("current_exe");
-    let vma = runtime_addr_to_elf_vma(&exe, microemu_dwarf_symbolize_probe as *const () as usize as u64);
-    handle.push_uart_line("Guru Meditation Error: Core  0 panic'ed (LoadProhibited). Exception was unhandled.");
+    let vma = runtime_addr_to_elf_vma(
+        &exe,
+        microemu_dwarf_symbolize_probe as *const () as usize as u64,
+    );
+    handle.push_uart_line(
+        "Guru Meditation Error: Core  0 panic'ed (LoadProhibited). Exception was unhandled.",
+    );
     handle.push_uart_line(format!("Backtrace: 0x{vma:x}:0x3fc91000"));
 
     let unsym = handle.last_crash().expect("detect crash via handle");

@@ -148,7 +148,12 @@ pub struct RgbCompositeLed {
 }
 
 impl RgbCompositeLed {
-    pub fn new(id: String, red: Option<PinRef>, green: Option<PinRef>, blue: Option<PinRef>) -> Self {
+    pub fn new(
+        id: String,
+        red: Option<PinRef>,
+        green: Option<PinRef>,
+        blue: Option<PinRef>,
+    ) -> Self {
         Self {
             id,
             red,

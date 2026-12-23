@@ -138,7 +138,11 @@ impl Sx1262 {
         let bw = self.bw_hz.max(7_810.0);
         let t_sym_s = (1u32 << sf) as f64 / bw;
         let n_preamble = (self.preamble_len as f64) + 4.25;
-        let de = if self.ldro || t_sym_s >= 0.016 { 2.0 } else { 0.0 };
+        let de = if self.ldro || t_sym_s >= 0.016 {
+            2.0
+        } else {
+            0.0
+        };
         let ih = if self.implicit_header { 1.0 } else { 0.0 };
         let crc = if self.crc_on { 1.0 } else { 0.0 };
         let cr = self.cr.clamp(1, 4) as f64;
@@ -183,12 +187,13 @@ impl Sx1262 {
 
     fn check_tx_completion(&mut self, sim_time_ns: u64, actions: &mut Vec<PeripheralAction>) {
         if let Some(done_ns) = self.tx_done_at_ns
-            && sim_time_ns >= done_ns {
-                self.tx_done_at_ns = None;
-                self.mode = 2; // STDBY_RC
-                self.irq_status |= 0x0001; // TX_DONE
-                self.update_dio1(sim_time_ns, actions);
-            }
+            && sim_time_ns >= done_ns
+        {
+            self.tx_done_at_ns = None;
+            self.mode = 2; // STDBY_RC
+            self.irq_status |= 0x0001; // TX_DONE
+            self.update_dio1(sim_time_ns, actions);
+        }
     }
 }
 
@@ -384,13 +389,14 @@ impl Peripheral for Sx1262 {
                 self.tx_done_at_ns = Some(done_at);
                 // Schedule DIO1 edge at exact ToA completion if TX_DONE is routed to DIO1
                 if (self.dio1_mask & 0x0001) != 0
-                    && let Some(PinRef::Mcu(pin)) = self.dio1 {
-                        actions.push(PeripheralAction::DriveGpio {
-                            pin,
-                            high: true,
-                            at_ns: done_at,
-                        });
-                    }
+                    && let Some(PinRef::Mcu(pin)) = self.dio1
+                {
+                    actions.push(PeripheralAction::DriveGpio {
+                        pin,
+                        high: true,
+                        at_ns: done_at,
+                    });
+                }
             }
             0x82 => {
                 self.mode = 5;
@@ -409,11 +415,10 @@ impl Peripheral for Sx1262 {
                     rx[4] = rx[2];
                 }
             }
-            0x17
-                if rx.len() > 3 => {
-                    rx[2] = 0;
-                    rx[3] = 0;
-                }
+            0x17 if rx.len() > 3 => {
+                rx[2] = 0;
+                rx[3] = 0;
+            }
             _ => {}
         }
         rx.truncate(req.rx_len);

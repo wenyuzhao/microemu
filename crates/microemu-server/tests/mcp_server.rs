@@ -63,10 +63,8 @@ async fn stdio_protocol_tools_resources_prompts_and_offline_session() {
         .expect("attach offline-watch");
     assert_eq!(attached_id, "offline-watch");
 
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "microemu-server-stdio-test-{}",
-        std::process::id()
-    ));
+    let tmp_dir =
+        std::env::temp_dir().join(format!("microemu-server-stdio-test-{}", std::process::id()));
     let saved_board_path = tmp_dir.join("validated-board.toml");
     let saved_shot_path = tmp_dir.join("shots").join("watch.png");
 
@@ -446,8 +444,7 @@ address = 0x68
     assert_eq!(shot_content[0]["type"], "text");
     assert_eq!(shot_content[1]["type"], "image");
     assert_eq!(shot_content[1]["mimeType"], "image/png");
-    let shot_meta: Value =
-        serde_json::from_str(shot_content[0]["text"].as_str().unwrap()).unwrap();
+    let shot_meta: Value = serde_json::from_str(shot_content[0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(shot_meta["peripheral_id"], "amoled");
     assert_eq!(shot_meta["width"], 468);
     assert_eq!(shot_meta["height"], 468);
@@ -691,14 +688,7 @@ async fn http_streamable_health_and_skill_endpoints() {
     assert!(img_bytes.starts_with(PNG_SIG));
 
     // 6. DELETE /mcp
-    let del_resp = http_request(
-        addr,
-        "DELETE",
-        "/mcp",
-        &[("Mcp-Session-Id", &mcp_sid)],
-        b"",
-    )
-    .await;
+    let del_resp = http_request(addr, "DELETE", "/mcp", &[("Mcp-Session-Id", &mcp_sid)], b"").await;
     assert_eq!(del_resp.status, 200);
     let del_val: Value = serde_json::from_slice(&del_resp.body).unwrap();
     assert_eq!(del_val["ok"], true);
@@ -761,7 +751,6 @@ async fn http_streamable_health_and_skill_endpoints() {
     server_task.abort();
 }
 
-
 #[test]
 fn skill_md_custom_board_toml_is_valid_and_has_no_mcp_setup_noise() {
     // Must not teach MCP server startup/installation/transport setup.
@@ -802,14 +791,13 @@ fn skill_md_custom_board_toml_is_valid_and_has_no_mcp_setup_noise() {
         .find(|block| block.contains("[board]") && block.contains("[soc]"))
         .expect("SKILL_MD must include a complete custom board ```toml example");
 
-    let cfg = parse_board_toml(custom_board_toml)
-        .expect("SKILL_MD custom board TOML must parse cleanly");
+    let cfg =
+        parse_board_toml(custom_board_toml).expect("SKILL_MD custom board TOML must parse cleanly");
     let cpus = CpuBackendRegistry::with_builtins();
     let backend = cpus
         .get(&cfg.soc.chip)
         .expect("SKILL_MD custom board chip must be a registered CPU backend");
-    validate_board(&cfg, backend)
-        .expect("SKILL_MD custom board TOML must pass validate_board");
+    validate_board(&cfg, backend).expect("SKILL_MD custom board TOML must pass validate_board");
     Machine::build_offline(cfg, &cpus)
         .expect("SKILL_MD custom board TOML must instantiate all peripherals offline");
 }
@@ -1019,7 +1007,9 @@ fn mcp_runtime_addr_to_elf_vma(exe: &Path, runtime_addr: u64) -> u64 {
         let mut parts = line.split_whitespace();
         let Some(range) = parts.next() else { continue };
         let _perms = parts.next();
-        let Some(offset_hex) = parts.next() else { continue };
+        let Some(offset_hex) = parts.next() else {
+            continue;
+        };
         let _dev = parts.next();
         let _inode = parts.next();
         let path = parts.collect::<Vec<_>>().join(" ");
@@ -1062,14 +1052,18 @@ async fn get_crash_report_resymbolize_and_session_summary_crash_fields() {
         }))
         .await
         .expect("reply 1");
-    let b0: Value = serde_json::from_str(r0["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let b0: Value =
+        serde_json::from_str(r0["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(b0["crashed"], false);
     assert!(b0["crash"].is_null());
 
     // 2. Push Guru Meditation + Backtrace pointing to real function in current_exe + stderr line
     assert_eq!(mcp_crash_symbolize_target(8), 50);
     let exe = std::env::current_exe().expect("current_exe");
-    let vma = mcp_runtime_addr_to_elf_vma(&exe, mcp_crash_symbolize_target as *const () as usize as u64);
+    let vma = mcp_runtime_addr_to_elf_vma(
+        &exe,
+        mcp_crash_symbolize_target as *const () as usize as u64,
+    );
 
     handle.push_uart_line(
         "Guru Meditation Error: Core  0 panic'ed (LoadProhibited). Exception was unhandled.",
@@ -1091,10 +1085,16 @@ async fn get_crash_report_resymbolize_and_session_summary_crash_fields() {
         }))
         .await
         .expect("reply 2");
-    let b1: Value = serde_json::from_str(r1["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let b1: Value =
+        serde_json::from_str(r1["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(b1["crashed"], true);
     assert_eq!(b1["crash"]["symbolized"], false);
-    assert!(b1["crash"]["reason"].as_str().unwrap().contains("LoadProhibited"));
+    assert!(
+        b1["crash"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("LoadProhibited")
+    );
     assert!(!b1["crash"]["uart_tail"].as_array().unwrap().is_empty());
     assert!(!b1["crash"]["stderr_tail"].as_array().unwrap().is_empty());
 
@@ -1115,7 +1115,8 @@ async fn get_crash_report_resymbolize_and_session_summary_crash_fields() {
         }))
         .await
         .expect("reply 3");
-    let b2: Value = serde_json::from_str(r2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let b2: Value =
+        serde_json::from_str(r2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(b2["crashed"], true);
     assert_eq!(b2["crash"]["symbolized"], true);
     assert!(b2["crash"]["uart_tail"].as_array().unwrap().is_empty());
@@ -1140,11 +1141,22 @@ async fn get_crash_report_resymbolize_and_session_summary_crash_fields() {
         }))
         .await
         .expect("reply 4");
-    let b3: Value = serde_json::from_str(r3["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let b3: Value =
+        serde_json::from_str(r3["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     let sess = &b3["sessions"][0];
     assert_eq!(sess["crashed"], true);
-    assert!(sess["crash_reason"].as_str().unwrap().contains("LoadProhibited"));
-    assert!(sess["crash_summary"].as_str().unwrap().contains("=== CRASH REPORT ==="));
+    assert!(
+        sess["crash_reason"]
+            .as_str()
+            .unwrap()
+            .contains("LoadProhibited")
+    );
+    assert!(
+        sess["crash_summary"]
+            .as_str()
+            .unwrap()
+            .contains("=== CRASH REPORT ===")
+    );
 
     // 6. get_state with include_stderr=true includes stderr_lines and last_crash
     let r4 = server
@@ -1163,7 +1175,8 @@ async fn get_crash_report_resymbolize_and_session_summary_crash_fields() {
         }))
         .await
         .expect("reply 5");
-    let b4: Value = serde_json::from_str(r4["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let b4: Value =
+        serde_json::from_str(r4["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(b4["stderr_total_lines"], 1);
     assert_eq!(
         b4["stderr_lines"].as_array().unwrap()[0],
@@ -1171,7 +1184,6 @@ async fn get_crash_report_resymbolize_and_session_summary_crash_fields() {
     );
     assert!(b4["last_crash"].is_object());
 }
-
 
 #[tokio::test]
 async fn mcp_sd_card_tools_on_offline_session() {
@@ -1208,7 +1220,8 @@ async fn mcp_sd_card_tools_on_offline_session() {
         .await
         .expect("reply 1");
     assert!(r1["result"]["isError"].is_null());
-    let b1: Value = serde_json::from_str(r1["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let b1: Value =
+        serde_json::from_str(r1["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(b1["attached"], false);
     assert_eq!(b1["entries"].as_array().unwrap().len(), 0);
 
@@ -1229,7 +1242,8 @@ async fn mcp_sd_card_tools_on_offline_session() {
         .await
         .expect("reply 2");
     assert!(r2["result"]["isError"].is_null(), "err: {r2}");
-    let b2: Value = serde_json::from_str(r2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let b2: Value =
+        serde_json::from_str(r2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(b2["ok"], true);
     assert_eq!(b2["size"], 18);
     assert!(b2["sd_image"].as_str().is_some());
@@ -1268,7 +1282,8 @@ async fn mcp_sd_card_tools_on_offline_session() {
         }))
         .await
         .expect("reply 4");
-    let b4: Value = serde_json::from_str(r4["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let b4: Value =
+        serde_json::from_str(r4["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(b4["attached"], true);
     let paths: Vec<&str> = b4["entries"]
         .as_array()
@@ -1292,7 +1307,8 @@ async fn mcp_sd_card_tools_on_offline_session() {
         }))
         .await
         .expect("reply 5");
-    let b5: Value = serde_json::from_str(r5["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let b5: Value =
+        serde_json::from_str(r5["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(b5["encoding"], "utf8");
     assert_eq!(b5["content"], "hello microemu sd!");
 
@@ -1308,10 +1324,13 @@ async fn mcp_sd_card_tools_on_offline_session() {
         }))
         .await
         .expect("reply 6");
-    let b6: Value = serde_json::from_str(r6["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let b6: Value =
+        serde_json::from_str(r6["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(b6["encoding"], "base64");
     assert_eq!(
-        BASE64_STANDARD.decode(b6["content"].as_str().unwrap()).unwrap(),
+        BASE64_STANDARD
+            .decode(b6["content"].as_str().unwrap())
+            .unwrap(),
         raw_bin
     );
 
@@ -1342,12 +1361,12 @@ async fn mcp_sd_card_tools_on_offline_session() {
         }))
         .await
         .expect("reply 8");
-    let b8: Value = serde_json::from_str(r8["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let b8: Value =
+        serde_json::from_str(r8["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert!(b8["entries"].as_array().unwrap().is_empty());
 
     let _ = std::fs::remove_dir_all(&tmp_uploads);
 }
-
 
 #[tokio::test]
 async fn mcp_only_http_router_omits_webui_and_rest_api() {
@@ -1422,7 +1441,6 @@ async fn mcp_only_http_router_omits_webui_and_rest_api() {
     task.abort();
 }
 
-
 #[tokio::test]
 async fn http_mcp_delete_cleans_child_and_shutdown_cleans_server_temp_root() {
     let parent_base = std::env::temp_dir().join(format!(
@@ -1479,7 +1497,11 @@ async fn http_mcp_delete_cleans_child_and_shutdown_cleans_server_temp_root() {
         .map(|e| e.path())
         .filter(|p| p != &base_dir)
         .collect();
-    assert_eq!(session_dirs.len(), 1, "expected 1 session workspace dir: {session_dirs:?}");
+    assert_eq!(
+        session_dirs.len(),
+        1,
+        "expected 1 session workspace dir: {session_dirs:?}"
+    );
     let session_dir = session_dirs[0].clone();
     assert!(session_dir.starts_with(&temp_root));
     // Drop a sentinel file inside the session workspace to verify recursive deletion.
@@ -1494,9 +1516,18 @@ async fn http_mcp_delete_cleans_child_and_shutdown_cleans_server_temp_root() {
     // while keeping server.temp_root() alive while the server is running.
     let del = http_request(addr, "DELETE", "/mcp", &[("Mcp-Session-Id", &sid)], b"").await;
     assert_eq!(del.status, 200);
-    assert!(!session_dir.exists(), "session dir still exists after DELETE /mcp");
-    assert!(!sentinel.exists(), "sentinel file still exists after DELETE /mcp");
-    assert!(temp_root.exists(), "server temp_root must still exist while server is running");
+    assert!(
+        !session_dir.exists(),
+        "session dir still exists after DELETE /mcp"
+    );
+    assert!(
+        !sentinel.exists(),
+        "sentinel file still exists after DELETE /mcp"
+    );
+    assert!(
+        temp_root.exists(),
+        "server temp_root must still exist while server is running"
+    );
 
     let health_after = http_request(addr, "GET", "/health", &[], b"").await;
     let hval_after: Value = serde_json::from_slice(&health_after.body).unwrap();
@@ -1524,9 +1555,18 @@ async fn http_mcp_delete_cleans_child_and_shutdown_cleans_server_temp_root() {
 
     let _ = tx.send(());
     task.await.unwrap();
-    assert!(!session_dir_2.exists(), "active session dir survived graceful shutdown");
-    assert!(!base_dir.exists(), "base server dir survived graceful shutdown");
-    assert!(!temp_root.exists(), "server temp_root survived graceful shutdown");
+    assert!(
+        !session_dir_2.exists(),
+        "active session dir survived graceful shutdown"
+    );
+    assert!(
+        !base_dir.exists(),
+        "base server dir survived graceful shutdown"
+    );
+    assert!(
+        !temp_root.exists(),
+        "server temp_root survived graceful shutdown"
+    );
     let _ = std::fs::remove_dir_all(&parent_base);
 
     // Also verify default config places temp_root under std::env::temp_dir()
@@ -1547,7 +1587,10 @@ async fn http_mcp_delete_cleans_child_and_shutdown_cleans_server_temp_root() {
     );
     assert!(default_root.exists());
     default_server.shutdown().await;
-    assert!(!default_root.exists(), "default temp_root survived shutdown");
+    assert!(
+        !default_root.exists(),
+        "default temp_root survived shutdown"
+    );
 }
 
 #[tokio::test]
@@ -1580,7 +1623,8 @@ async fn stdio_mcp_eof_and_stop_session_delete_ephemeral_files() {
         }))
         .await
         .unwrap();
-    let wr_body: Value = serde_json::from_str(wr["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let wr_body: Value =
+        serde_json::from_str(wr["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     let sd_path = PathBuf::from(wr_body["sd_image"].as_str().unwrap());
     assert!(sd_path.exists());
 
@@ -1589,7 +1633,10 @@ async fn stdio_mcp_eof_and_stop_session_delete_ephemeral_files() {
         .stop_session(Some("sd-stop"))
         .await
         .unwrap();
-    assert!(!sd_path.exists(), "SD image must be deleted when stop_session finishes");
+    assert!(
+        !sd_path.exists(),
+        "SD image must be deleted when stop_session finishes"
+    );
     server_stop.shutdown().await;
 
     // 2. Verify stdio EOF shuts down sessions and deletes the entire workspace dir.
@@ -1634,9 +1681,18 @@ async fn stdio_mcp_eof_and_stop_session_delete_ephemeral_files() {
     )
     .await;
     assert_eq!(replies.len(), 1);
-    assert!(!eof_sd_path.exists(), "SD image must be deleted on stdio EOF");
-    assert!(!ws_dir.exists(), "workspace dir must be deleted on stdio EOF");
-    assert!(!server.temp_root().exists(), "server temp_root must be deleted on stdio EOF");
+    assert!(
+        !eof_sd_path.exists(),
+        "SD image must be deleted on stdio EOF"
+    );
+    assert!(
+        !ws_dir.exists(),
+        "workspace dir must be deleted on stdio EOF"
+    );
+    assert!(
+        !server.temp_root().exists(),
+        "server temp_root must be deleted on stdio EOF"
+    );
 }
 
 #[tokio::test]
@@ -1659,14 +1715,15 @@ async fn stdio_disables_uploads_and_works_directly_on_local_files() {
     assert_eq!(tools.len(), 24);
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     for forbidden in ["upload_artifact", "list_uploads", "delete_upload"] {
-        assert!(!names.contains(&forbidden), "stdio tools/list must omit {forbidden}");
+        assert!(
+            !names.contains(&forbidden),
+            "stdio tools/list must omit {forbidden}"
+        );
     }
-    let start_props = tools
-        .iter()
-        .find(|t| t["name"] == "start_machine")
-        .unwrap()["inputSchema"]["properties"]
-        .as_object()
-        .unwrap();
+    let start_props =
+        tools.iter().find(|t| t["name"] == "start_machine").unwrap()["inputSchema"]["properties"]
+            .as_object()
+            .unwrap();
     for forbidden in [
         "firmware_upload_id",
         "elf_upload_id",
@@ -1703,7 +1760,9 @@ async fn stdio_disables_uploads_and_works_directly_on_local_files() {
         }))
         .await
         .expect("get_skill reply");
-    let skill_text = skill_reply["result"]["content"][0]["text"].as_str().unwrap();
+    let skill_text = skill_reply["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
     assert!(!skill_text.contains("upload_artifact"));
     assert!(!skill_text.contains("firmware_upload_id"));
 
@@ -1726,7 +1785,10 @@ async fn stdio_disables_uploads_and_works_directly_on_local_files() {
             }))
             .await
             .unwrap();
-        assert_eq!(resp["result"]["isError"], true, "{name} should return isError: true");
+        assert_eq!(
+            resp["result"]["isError"], true,
+            "{name} should return isError: true"
+        );
         let msg = resp["result"]["content"][0]["text"].as_str().unwrap();
         assert_eq!(
             msg,
@@ -1755,7 +1817,10 @@ async fn stdio_disables_uploads_and_works_directly_on_local_files() {
             }))
             .await
             .unwrap();
-        assert_eq!(resp["result"]["isError"], true, "start_machine with {field} must fail");
+        assert_eq!(
+            resp["result"]["isError"], true,
+            "start_machine with {field} must fail"
+        );
         let msg = resp["result"]["content"][0]["text"].as_str().unwrap();
         assert_eq!(
             msg,
@@ -1789,7 +1854,8 @@ async fn stdio_disables_uploads_and_works_directly_on_local_files() {
     let _ = std::fs::remove_dir_all(&local_dir);
     std::fs::create_dir_all(&local_dir).unwrap();
     let local_sd = local_dir.join("user-local.img");
-    microemu_server::sdcard::create_formatted_fat32(&local_sd, 32).expect("create local fat32 image");
+    microemu_server::sdcard::create_formatted_fat32(&local_sd, 32)
+        .expect("create local fat32 image");
     microemu_server::sdcard::write_file(&local_sd, "/hello.txt", b"original-local-data")
         .expect("seed local sd image");
 
@@ -1806,7 +1872,10 @@ async fn stdio_disables_uploads_and_works_directly_on_local_files() {
 
     // Symbolize crash report directly from local ELF (current_exe()).
     let exe = std::env::current_exe().expect("current_exe");
-    let vma = mcp_runtime_addr_to_elf_vma(&exe, mcp_crash_symbolize_target as *const () as usize as u64);
+    let vma = mcp_runtime_addr_to_elf_vma(
+        &exe,
+        mcp_crash_symbolize_target as *const () as usize as u64,
+    );
     handle.push_uart_line(
         "Guru Meditation Error: Core  0 panic'ed (LoadProhibited). Exception was unhandled.",
     );
@@ -1854,7 +1923,10 @@ async fn stdio_disables_uploads_and_works_directly_on_local_files() {
         .unwrap();
     let sd_write_body: Value =
         serde_json::from_str(sd_write["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(PathBuf::from(sd_write_body["sd_image"].as_str().unwrap()), local_sd);
+    assert_eq!(
+        PathBuf::from(sd_write_body["sd_image"].as_str().unwrap()),
+        local_sd
+    );
     assert!(sd_write_body["sd_upload_id"].is_null());
 
     // ArtifactStore MUST remain completely empty!
@@ -1864,10 +1936,20 @@ async fn stdio_disables_uploads_and_works_directly_on_local_files() {
     );
 
     // Stop session and shut down server: user's local SD image and ELF MUST still exist untouched.
-    server.sessions().stop_session(Some("local-session")).await.unwrap();
-    assert!(local_sd.exists(), "stop_session must never delete user's local sd_image");
+    server
+        .sessions()
+        .stop_session(Some("local-session"))
+        .await
+        .unwrap();
+    assert!(
+        local_sd.exists(),
+        "stop_session must never delete user's local sd_image"
+    );
     server.shutdown().await;
-    assert!(local_sd.exists(), "shutdown must never delete user's local sd_image");
+    assert!(
+        local_sd.exists(),
+        "shutdown must never delete user's local sd_image"
+    );
     assert!(exe.exists(), "shutdown must never delete user's local elf");
     assert_eq!(
         microemu_server::sdcard::read_file(&local_sd, "/updated.txt").unwrap(),
@@ -1958,12 +2040,10 @@ async fn http_mcp_upload_lifecycle_and_delete_cleanup() {
     for expected in ["upload_artifact", "list_uploads", "delete_upload"] {
         assert!(names.contains(&expected), "HTTP MCP missing {expected}");
     }
-    let start_props = tools
-        .iter()
-        .find(|t| t["name"] == "start_machine")
-        .unwrap()["inputSchema"]["properties"]
-        .as_object()
-        .unwrap();
+    let start_props =
+        tools.iter().find(|t| t["name"] == "start_machine").unwrap()["inputSchema"]["properties"]
+            .as_object()
+            .unwrap();
     for expected in [
         "firmware_upload_id",
         "elf_upload_id",
@@ -2027,8 +2107,7 @@ async fn http_mcp_upload_lifecycle_and_delete_cleanup() {
     )
     .await;
     let listed_elf_body: Value =
-        serde_json::from_str(listed_elf["result"]["content"][0]["text"].as_str().unwrap())
-            .unwrap();
+        serde_json::from_str(listed_elf["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert!(listed_elf_body["uploads"].as_array().unwrap().is_empty());
 
     // 4. delete_upload removes the artifact from store and disk.
@@ -2041,7 +2120,10 @@ async fn http_mcp_upload_lifecycle_and_delete_cleanup() {
     let del1_body: Value =
         serde_json::from_str(del1["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(del1_body, json!({ "ok": true }));
-    assert!(!path1.exists(), "delete_upload must delete artifact file from disk");
+    assert!(
+        !path1.exists(),
+        "delete_upload must delete artifact file from disk"
+    );
 
     // 5. Upload a second artifact and verify DELETE /mcp cleans it up from the temp dir.
     let up2 = mcp_call(
@@ -2064,7 +2146,10 @@ async fn http_mcp_upload_lifecycle_and_delete_cleanup() {
 
     let del_resp = http_request(addr, "DELETE", "/mcp", &[("Mcp-Session-Id", &sid)], b"").await;
     assert_eq!(del_resp.status, 200);
-    assert!(!path2.exists(), "DELETE /mcp must delete uploaded artifact files");
+    assert!(
+        !path2.exists(),
+        "DELETE /mcp must delete uploaded artifact files"
+    );
 
     let _ = tx.send(());
     task.await.unwrap();

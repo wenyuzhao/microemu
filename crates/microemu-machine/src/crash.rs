@@ -273,7 +273,9 @@ pub fn analyze_crash(
         }
     } else {
         let frames = finalize_unsym_frames(&parsed_frames);
-        let pre_sym = frames.iter().any(|f| f.function.is_some() || f.file.is_some());
+        let pre_sym = frames
+            .iter()
+            .any(|f| f.function.is_some() || f.file.is_some());
         (frames, pre_sym)
     };
 
@@ -483,7 +485,8 @@ fn is_known_register(name: &str) -> bool {
 }
 
 fn parse_hex_token(token: &str) -> Option<u64> {
-    let cleaned = token.trim_matches(|c: char| matches!(c, ',' | ';' | ')' | '(' | ']' | '[' | '.'));
+    let cleaned =
+        token.trim_matches(|c: char| matches!(c, ',' | ';' | ')' | '(' | ']' | '[' | '.'));
     let hex = cleaned
         .strip_prefix("0x")
         .or_else(|| cleaned.strip_prefix("0X"))?;
@@ -1002,19 +1005,19 @@ fn symbolize_frames_with_elf(
     let mut any_symbolized = false;
 
     for pf in parsed {
-        let candidates: Vec<u64> = if pf.is_return_addr && arch == Architecture::Xtensa && pf.pc >= 3
-        {
-            vec![pf.pc.saturating_sub(3), pf.pc]
-        } else if pf.is_return_addr
-            && matches!(arch, Architecture::Riscv32 | Architecture::Riscv64)
-            && pf.pc >= 2
-        {
-            vec![pf.pc.saturating_sub(2), pf.pc]
-        } else if pf.is_return_addr && pf.pc >= 1 {
-            vec![pf.pc, pf.pc.saturating_sub(1)]
-        } else {
-            vec![pf.pc]
-        };
+        let candidates: Vec<u64> =
+            if pf.is_return_addr && arch == Architecture::Xtensa && pf.pc >= 3 {
+                vec![pf.pc.saturating_sub(3), pf.pc]
+            } else if pf.is_return_addr
+                && matches!(arch, Architecture::Riscv32 | Architecture::Riscv64)
+                && pf.pc >= 2
+            {
+                vec![pf.pc.saturating_sub(2), pf.pc]
+            } else if pf.is_return_addr && pf.pc >= 1 {
+                vec![pf.pc, pf.pc.saturating_sub(1)]
+            } else {
+                vec![pf.pc]
+            };
 
         let mut resolved = Vec::new();
         for cand in candidates {

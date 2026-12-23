@@ -164,8 +164,12 @@ impl EspEmuRunner {
         let mut ready = false;
         for _ in 0..100 {
             if let Some(status) = child.try_wait()? {
-                drain_reader_tasks(&mut stdout_task, &mut stderr_task, Duration::from_millis(150))
-                    .await;
+                drain_reader_tasks(
+                    &mut stdout_task,
+                    &mut stderr_task,
+                    Duration::from_millis(150),
+                )
+                .await;
                 let captured = format_captured_output(&stderr_lines, &uart_lines);
                 bail!("esp-emu exited immediately with status {status}{captured}");
             }
@@ -177,8 +181,12 @@ impl EspEmuRunner {
         }
         if !ready {
             let _ = child.kill().await;
-            drain_reader_tasks(&mut stdout_task, &mut stderr_task, Duration::from_millis(150))
-                .await;
+            drain_reader_tasks(
+                &mut stdout_task,
+                &mut stderr_task,
+                Duration::from_millis(150),
+            )
+            .await;
             let captured = format_captured_output(&stderr_lines, &uart_lines);
             bail!("timed out waiting for esp-emu --cosim-tcp at {cosim_addr}{captured}");
         }

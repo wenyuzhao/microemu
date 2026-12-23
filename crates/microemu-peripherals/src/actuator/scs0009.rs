@@ -134,7 +134,8 @@ impl ServoState {
             let speed = u16::from_be_bytes([self.mem[46], self.mem[47]]);
             if time_ms > 0 {
                 let dist = (self.goal_pos as f32 - self.present_pos).abs();
-                self.goal_speed_steps_s = (dist / (time_ms as f32 / 1000.0)).clamp(1.0, MAX_STEPS_PER_SEC);
+                self.goal_speed_steps_s =
+                    (dist / (time_ms as f32 / 1000.0)).clamp(1.0, MAX_STEPS_PER_SEC);
             } else if speed > 0 {
                 self.goal_speed_steps_s = (speed as f32).min(MAX_STEPS_PER_SEC);
             } else {
@@ -232,7 +233,12 @@ impl Scs0009Bus {
         }
     }
 
-    fn process_packet(&mut self, pkt: &[u8], sim_time_ns: u64, actions: &mut Vec<PeripheralAction>) {
+    fn process_packet(
+        &mut self,
+        pkt: &[u8],
+        sim_time_ns: u64,
+        actions: &mut Vec<PeripheralAction>,
+    ) {
         if pkt.len() < 4 || !self.powered {
             return;
         }

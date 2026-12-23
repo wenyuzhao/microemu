@@ -190,11 +190,11 @@ impl Ed2208 {
 
         // Real Spectra 6 refreshes visibly flash across pigment states (dark -> white -> yellow/red -> settle)
         let phase_color = match step {
-            0 | 2 => Some([0x18, 0x18, 0x18]), // dark reset pulse
+            0 | 2 => Some([0x18, 0x18, 0x18]),     // dark reset pulse
             1 | 3 | 5 => Some([0xF2, 0xF1, 0xEC]), // white clear pulse
-            4 => Some([0xE8, 0xD0, 0x48]),     // yellow pigment agitation
-            6 => Some([0xC0, 0x40, 0x38]),     // red pigment agitation
-            _ => None,                         // progressive settle into final Spectra 6 image
+            4 => Some([0xE8, 0xD0, 0x48]),         // yellow pigment agitation
+            6 => Some([0xC0, 0x40, 0x38]),         // red pigment agitation
+            _ => None,                             // progressive settle into final Spectra 6 image
         };
         if let Some(c) = phase_color {
             for px in self.fb.rgb.as_chunks_mut::<3>().0 {

@@ -36,7 +36,12 @@ impl IrTransceiver {
             let a = address as u8;
             [a, !a, command, !command]
         } else {
-            [(address & 0xFF) as u8, (address >> 8) as u8, command, !command]
+            [
+                (address & 0xFF) as u8,
+                (address >> 8) as u8,
+                command,
+                !command,
+            ]
         };
 
         for b in bytes {
@@ -60,7 +65,10 @@ impl Peripheral for IrTransceiver {
             id: self.id.clone(),
             kind: "ir-transceiver".to_string(),
             category: "wireless".to_string(),
-            description: format!("IR Transceiver (TX={:?}, RX={:?})", self.tx_pin, self.rx_pin),
+            description: format!(
+                "IR Transceiver (TX={:?}, RX={:?})",
+                self.tx_pin, self.rx_pin
+            ),
         }
     }
 
@@ -98,7 +106,11 @@ impl Peripheral for IrTransceiver {
         actions: &mut Vec<PeripheralAction>,
     ) {
         if self.tx_pin == Some(pin) && !durations_ns.is_empty() {
-            let summary = format!("{} edges ({} us total)", durations_ns.len(), durations_ns.iter().map(|&d| d as u64).sum::<u64>() / 1000);
+            let summary = format!(
+                "{} edges ({} us total)",
+                durations_ns.len(),
+                durations_ns.iter().map(|&d| d as u64).sum::<u64>() / 1000
+            );
             if self.tx_frames.len() >= 16 {
                 self.tx_frames.remove(0);
             }
@@ -117,20 +129,21 @@ impl Peripheral for IrTransceiver {
         actions: &mut Vec<PeripheralAction>,
     ) {
         if let HostCommand::IrSendNec { address, command } = cmd
-            && let Some(rx) = self.rx_pin {
-                let durations_ns = Self::encode_nec_pulses(address, command);
-                actions.push(PeripheralAction::DrivePulses {
-                    pin: rx,
-                    initial_high: false, // active-low mark first
-                    durations_ns,
-                    at_ns: sim_time_ns,
-                });
-                let desc = format!("NEC addr=0x{address:04X} cmd=0x{command:02X}");
-                if self.rx_frames.len() >= 16 {
-                    self.rx_frames.remove(0);
-                }
-                self.rx_frames.push(desc);
+            && let Some(rx) = self.rx_pin
+        {
+            let durations_ns = Self::encode_nec_pulses(address, command);
+            actions.push(PeripheralAction::DrivePulses {
+                pin: rx,
+                initial_high: false, // active-low mark first
+                durations_ns,
+                at_ns: sim_time_ns,
+            });
+            let desc = format!("NEC addr=0x{address:04X} cmd=0x{command:02X}");
+            if self.rx_frames.len() >= 16 {
+                self.rx_frames.remove(0);
             }
+            self.rx_frames.push(desc);
+        }
     }
 
     fn snapshot(&self) -> PeripheralSnapshot {

@@ -1011,8 +1011,9 @@ fn tool_validate_board_config(args: Value) -> Result<ToolCallOutcome> {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("creating parent directory '{}'", parent.display()))?;
         }
-        std::fs::write(&dest_path, &raw_toml)
-            .with_context(|| format!("writing validated board TOML to '{}'", dest_path.display()))?;
+        std::fs::write(&dest_path, &raw_toml).with_context(|| {
+            format!("writing validated board TOML to '{}'", dest_path.display())
+        })?;
         Some(dest.clone())
     } else {
         None
@@ -1289,23 +1290,21 @@ pub(crate) fn crash_report_json(
     elf_upload_id: Option<&str>,
     include_logs: bool,
 ) -> Result<Value> {
-    let elf_override: Option<PathBuf> = if let Some(uid) = elf_upload_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if !sessions.allow_uploads() {
-            bail!("{UPLOADS_DISABLED_PATH_MSG}");
-        }
-        let rec = sessions
-            .artifacts()
-            .get(uid)
-            .ok_or_else(|| anyhow!("elf_upload_id '{uid}' not found in artifact store"))?;
-        Some(rec.path)
-    } else {
-        elf.map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-    };
+    let elf_override: Option<PathBuf> =
+        if let Some(uid) = elf_upload_id.map(str::trim).filter(|s| !s.is_empty()) {
+            if !sessions.allow_uploads() {
+                bail!("{UPLOADS_DISABLED_PATH_MSG}");
+            }
+            let rec = sessions
+                .artifacts()
+                .get(uid)
+                .ok_or_else(|| anyhow!("elf_upload_id '{uid}' not found in artifact store"))?;
+            Some(rec.path)
+        } else {
+            elf.map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        };
 
     let mut crash = match elf_override.as_deref() {
         Some(elf_path) => ctx
@@ -1315,9 +1314,7 @@ pub(crate) fn crash_report_json(
         None => ctx.last_crash(),
     };
 
-    if !include_logs
-        && let Some(ref mut report) = crash
-    {
+    if !include_logs && let Some(ref mut report) = crash {
         report.uart_tail.clear();
         report.stderr_tail.clear();
     }
@@ -1378,9 +1375,7 @@ pub(crate) fn query_logs_json(
 
     let base_index = total_pushed.saturating_sub(all.len() as u64);
     let since = since_line.unwrap_or(0);
-    let start = since
-        .saturating_sub(base_index)
-        .min(all.len() as u64) as usize;
+    let start = since.saturating_sub(base_index).min(all.len() as u64) as usize;
 
     let filter_needle = filter.filter(|s| !s.is_empty()).map(|s| {
         if case_sensitive {
@@ -1473,9 +1468,7 @@ pub(crate) async fn wait_for_uart_json(
     loop {
         let (total_pushed, lines) = ctx.handle.uart_lines_window();
         let base_index = total_pushed.saturating_sub(lines.len() as u64);
-        let start_offset = start_idx
-            .saturating_sub(base_index)
-            .min(lines.len() as u64) as usize;
+        let start_offset = start_idx.saturating_sub(base_index).min(lines.len() as u64) as usize;
 
         if start_offset < lines.len() {
             for (offset, line) in lines[start_offset..].iter().enumerate() {
@@ -1742,7 +1735,9 @@ pub(crate) fn apply_touch_json(ctx: &SessionContext, req: TouchRequest) -> Resul
             id: req.id.unwrap_or(0),
         },
         "zone" => {
-            let zone = req.zone.ok_or_else(|| anyhow!("touch 'zone' requires 'zone'"))?;
+            let zone = req
+                .zone
+                .ok_or_else(|| anyhow!("touch 'zone' requires 'zone'"))?;
             HostCommand::TouchZone {
                 zone,
                 intensity: req.intensity.unwrap_or(255),
@@ -1916,12 +1911,9 @@ struct SdReadFileArgs {
 async fn tool_sd_read_file(sessions: &SessionManager, args: Value) -> Result<ToolCallOutcome> {
     let parsed: SdReadFileArgs = parse_args(args)?;
     let ctx = sessions.get_session(parsed.session_id.as_deref()).await?;
-    let img_path = ctx.sd_image().ok_or_else(|| {
-        anyhow!(
-            "no SD card image attached to session '{}'",
-            ctx.session_id
-        )
-    })?;
+    let img_path = ctx
+        .sd_image()
+        .ok_or_else(|| anyhow!("no SD card image attached to session '{}'", ctx.session_id))?;
 
     let file_path = parsed.path.clone();
     let bytes = tokio::task::spawn_blocking(move || sdcard::read_file(&img_path, &file_path))
@@ -2033,12 +2025,9 @@ struct SdDeleteFileArgs {
 async fn tool_sd_delete_file(sessions: &SessionManager, args: Value) -> Result<ToolCallOutcome> {
     let parsed: SdDeleteFileArgs = parse_args(args)?;
     let ctx = sessions.get_session(parsed.session_id.as_deref()).await?;
-    let img_path = ctx.sd_image().ok_or_else(|| {
-        anyhow!(
-            "no SD card image attached to session '{}'",
-            ctx.session_id
-        )
-    })?;
+    let img_path = ctx
+        .sd_image()
+        .ok_or_else(|| anyhow!("no SD card image attached to session '{}'", ctx.session_id))?;
 
     let file_path = parsed.path.clone();
     tokio::task::spawn_blocking(move || sdcard::delete(&img_path, &file_path))
@@ -2070,7 +2059,12 @@ fn tool_upload_artifact(sessions: &SessionManager, args: Value) -> Result<ToolCa
     if filename.is_empty() {
         bail!("filename must not be empty");
     }
-    let kind = match parsed.kind.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let kind = match parsed
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(raw) => Some(ArtifactKind::from_str(raw)?),
         None => None,
     };
@@ -2096,7 +2090,12 @@ struct ListUploadsArgs {
 
 fn tool_list_uploads(sessions: &SessionManager, args: Value) -> Result<ToolCallOutcome> {
     let parsed: ListUploadsArgs = parse_args(args)?;
-    let kind = match parsed.kind.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let kind = match parsed
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(raw) => Some(ArtifactKind::from_str(raw)?),
         None => None,
     };

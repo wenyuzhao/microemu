@@ -98,10 +98,8 @@ fn cli_mcp_print_skill() {
 
 #[test]
 fn cli_mcp_export_skill() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "microemu-cli-export-skill-{}",
-        std::process::id()
-    ));
+    let tmp_dir =
+        std::env::temp_dir().join(format!("microemu-cli-export-skill-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
 
     let output = Command::new(microemu_bin())
@@ -116,7 +114,11 @@ fn cli_mcp_export_skill() {
     );
 
     let exported = tmp_dir.join("SKILL.md");
-    assert!(exported.exists(), "expected {} to exist", exported.display());
+    assert!(
+        exported.exists(),
+        "expected {} to exist",
+        exported.display()
+    );
     let content = std::fs::read_to_string(&exported).expect("read exported SKILL.md");
     assert_eq!(content, SKILL_MD);
 
@@ -220,12 +222,10 @@ fn cli_mcp_stdio_pure_jsonrpc_stdout() {
         !tools.iter().any(|t| t["name"] == "upload_artifact"),
         "stdio tools/list must not include upload_artifact"
     );
-    let start_props = tools
-        .iter()
-        .find(|t| t["name"] == "start_machine")
-        .unwrap()["inputSchema"]["properties"]
-        .as_object()
-        .unwrap();
+    let start_props =
+        tools.iter().find(|t| t["name"] == "start_machine").unwrap()["inputSchema"]["properties"]
+            .as_object()
+            .unwrap();
     assert!(
         !start_props.contains_key("firmware_upload_id"),
         "stdio start_machine schema must not include firmware_upload_id"
@@ -239,14 +239,18 @@ fn cli_mcp_stdio_pure_jsonrpc_stdout() {
     );
     assert_eq!(responses[3]["id"], 4);
     assert_eq!(responses[3]["result"]["isError"], true);
-    let up_err = responses[3]["result"]["content"][0]["text"].as_str().unwrap();
+    let up_err = responses[3]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
     assert!(
         up_err.contains("stdio") && up_err.contains("local file paths"),
         "unexpected upload_artifact error: {up_err}"
     );
     assert_eq!(responses[4]["id"], 5);
     assert_eq!(responses[4]["result"]["isError"], true);
-    let start_err = responses[4]["result"]["content"][0]["text"].as_str().unwrap();
+    let start_err = responses[4]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
     assert!(
         start_err.contains("stdio") && start_err.contains("local file paths"),
         "unexpected start_machine firmware_upload_id error: {start_err}"
@@ -302,7 +306,13 @@ fn cli_serve_exposes_webui_api_and_mcp_while_mcp_http_exposes_mcp_only() {
         Command::new(microemu_bin())
             .arg("--boards-dir")
             .arg(workspace_boards_dir())
-            .args(["mcp", "--transport", "http", "--bind", &mcp_addr.to_string()])
+            .args([
+                "mcp",
+                "--transport",
+                "http",
+                "--bind",
+                &mcp_addr.to_string(),
+            ])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -325,10 +335,8 @@ fn cli_serve_exposes_webui_api_and_mcp_while_mcp_http_exposes_mcp_only() {
 
 #[test]
 fn cli_microemu_boards_dir_env_overrides_cwd_boards() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "microemu-cli-env-boards-{}",
-        std::process::id()
-    ));
+    let tmp_dir =
+        std::env::temp_dir().join(format!("microemu-cli-env-boards-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).unwrap();
 

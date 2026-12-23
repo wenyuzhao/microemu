@@ -119,11 +119,12 @@ impl Peripheral for Cst820 {
     fn tick(&mut self, sim_time_ns: u64, actions: &mut Vec<PeripheralAction>) {
         if self.contact.active
             && let Some(t) = self.contact.release_at_ns
-                && sim_time_ns >= t {
-                    self.contact.active = false;
-                    self.contact.release_at_ns = None;
-                    self.set_int(false, sim_time_ns, actions);
-                }
+            && sim_time_ns >= t
+        {
+            self.contact.active = false;
+            self.contact.release_at_ns = None;
+            self.set_int(false, sim_time_ns, actions);
+        }
     }
 
     fn on_i2c(

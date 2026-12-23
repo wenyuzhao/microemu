@@ -35,11 +35,7 @@ pub async fn serve_stdio(server: Arc<McpServer>) -> Result<()> {
 /// Generic newline-delimited JSON-RPC 2.0 stdio loop over any `AsyncRead` / `AsyncWrite`.
 /// Supports both single requests and JSON-RPC batch arrays, flushes every response line,
 /// and shuts down all running emulator sessions + deletes ephemeral files upon EOF.
-pub async fn serve_stdio_io<R, W>(
-    server: Arc<McpServer>,
-    reader: R,
-    mut writer: W,
-) -> Result<()>
+pub async fn serve_stdio_io<R, W>(server: Arc<McpServer>, reader: R, mut writer: W) -> Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -206,11 +202,7 @@ where
 }
 
 /// Bind `bind_addr` and serve the MCP-only HTTP router (no Web UI / REST API).
-pub async fn serve_mcp_http(
-    bind_addr: &str,
-    server: Arc<McpServer>,
-    mcp_path: &str,
-) -> Result<()> {
+pub async fn serve_mcp_http(bind_addr: &str, server: Arc<McpServer>, mcp_path: &str) -> Result<()> {
     let listener = TcpListener::bind(bind_addr).await?;
     serve_mcp_http_on_listener(listener, server, mcp_path).await
 }
@@ -392,13 +384,8 @@ async fn mcp_http_delete(State(state): State<Arc<HttpState>>, headers: HeaderMap
 async fn health_handler(State(state): State<Arc<HttpState>>) -> impl IntoResponse {
     let (mut active, base_sessions) = state.base_server.sessions().list_sessions().await;
     let mut session_count = base_sessions.len();
-    let http_servers: Vec<Arc<McpServer>> = state
-        .http_sessions
-        .lock()
-        .await
-        .values()
-        .cloned()
-        .collect();
+    let http_servers: Vec<Arc<McpServer>> =
+        state.http_sessions.lock().await.values().cloned().collect();
     let mcp_http_sessions = http_servers.len();
     for srv in http_servers {
         let (srv_active, srv_sessions) = srv.sessions().list_sessions().await;
@@ -434,7 +421,6 @@ async fn skill_handler() -> impl IntoResponse {
         SKILL_MD,
     )
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -485,7 +471,12 @@ mod tests {
         // Inspect exact workspace directory allocated for this session.
         let session_ws = {
             let guard = state.http_sessions.lock().await;
-            guard.get(&sid).unwrap().sessions().workspace_dir().to_path_buf()
+            guard
+                .get(&sid)
+                .unwrap()
+                .sessions()
+                .workspace_dir()
+                .to_path_buf()
         };
         assert_ne!(session_ws, base_ws);
         assert!(session_ws.starts_with(&temp_root));
@@ -502,14 +493,29 @@ mod tests {
         );
         let del_resp = mcp_http_delete(State(Arc::clone(&state)), del_headers).await;
         assert_eq!(del_resp.status(), StatusCode::OK);
-        assert!(!session_ws.exists(), "session workspace survived DELETE /mcp");
+        assert!(
+            !session_ws.exists(),
+            "session workspace survived DELETE /mcp"
+        );
         assert!(!sentinel.exists(), "sentinel file survived DELETE /mcp");
-        assert!(temp_root.exists(), "server temp root must remain until shutdown");
-        assert!(base_ws.exists(), "base server workspace must remain until shutdown");
+        assert!(
+            temp_root.exists(),
+            "server temp root must remain until shutdown"
+        );
+        assert!(
+            base_ws.exists(),
+            "base server workspace must remain until shutdown"
+        );
 
         state.shutdown_all().await;
-        assert!(!base_ws.exists(), "base server workspace survived shutdown_all");
-        assert!(!temp_root.exists(), "server temp root survived shutdown_all");
+        assert!(
+            !base_ws.exists(),
+            "base server workspace survived shutdown_all"
+        );
+        assert!(
+            !temp_root.exists(),
+            "server temp root survived shutdown_all"
+        );
         let _ = std::fs::remove_dir_all(&parent_dir);
     }
 }

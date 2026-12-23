@@ -83,7 +83,8 @@ impl Gslx680 {
 
     fn build_touch_frame(&self) -> [u8; 24] {
         let mut frame = [0u8; 24];
-        let active: Vec<TouchContact> = self.contacts.iter().copied().filter(|c| c.active).collect();
+        let active: Vec<TouchContact> =
+            self.contacts.iter().copied().filter(|c| c.active).collect();
         frame[0] = active.len().min(5) as u8;
         for (i, c) in active.iter().take(5).enumerate() {
             let (rx, ry) = self.screen_to_raw(c.x, c.y);
@@ -139,11 +140,12 @@ impl Peripheral for Gslx680 {
         for c in &mut self.contacts {
             if c.active
                 && let Some(t) = c.release_at_ns
-                    && sim_time_ns >= t {
-                        c.active = false;
-                        c.release_at_ns = None;
-                        changed = true;
-                    }
+                && sim_time_ns >= t
+            {
+                c.active = false;
+                c.release_at_ns = None;
+                changed = true;
+            }
         }
         if changed {
             let any = self.contacts.iter().any(|c| c.active);
@@ -163,9 +165,8 @@ impl Peripheral for Gslx680 {
                 0xF0 if !payload.is_empty() => {
                     self.f0_latch = payload[0];
                     if payload.len() >= 4 {
-                        self.page = u32::from_le_bytes([
-                            payload[0], payload[1], payload[2], payload[3],
-                        ]);
+                        self.page =
+                            u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
                     }
                 }
                 0xE0 if !payload.is_empty() => {
@@ -193,7 +194,11 @@ impl Peripheral for Gslx680 {
             }
             0xB0 => {
                 // Firmware status check register: 0x5A5A5A5A when started
-                let val = if self.running && req.sim_time_ns >= self.startup_ready_ns { 0x5A } else { 0x00 };
+                let val = if self.running && req.sim_time_ns >= self.startup_ready_ns {
+                    0x5A
+                } else {
+                    0x00
+                };
                 out.fill(val);
             }
             0x80 => {

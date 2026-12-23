@@ -390,7 +390,10 @@ impl Peripheral for Ssd1677 {
             id: self.id.clone(),
             kind: "ssd1677".to_string(),
             category: "display".to_string(),
-            description: format!("SSD1677 {}x{} 4-gray SPI E-Paper", self.fb.width, self.fb.height),
+            description: format!(
+                "SSD1677 {}x{} 4-gray SPI E-Paper",
+                self.fb.width, self.fb.height
+            ),
         }
     }
 

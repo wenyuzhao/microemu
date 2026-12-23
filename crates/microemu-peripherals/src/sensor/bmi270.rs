@@ -74,14 +74,14 @@ impl Bmi270 {
         // ACC_CONF[3:0]: 0x08=100Hz (10ms), 0x09=200Hz (5ms), 0x07=50Hz (20ms), etc.
         let code = self.regs[0x40] & 0x0F;
         match code {
-            0x05 => 80_000_000,  // 12.5 Hz
-            0x06 => 40_000_000,  // 25 Hz
-            0x07 => 20_000_000,  // 50 Hz
-            0x08 => 10_000_000,  // 100 Hz
-            0x09 => 5_000_000,   // 200 Hz
-            0x0A => 2_500_000,   // 400 Hz
-            0x0B => 1_250_000,   // 800 Hz
-            0x0C => 625_000,     // 1600 Hz
+            0x05 => 80_000_000, // 12.5 Hz
+            0x06 => 40_000_000, // 25 Hz
+            0x07 => 20_000_000, // 50 Hz
+            0x08 => 10_000_000, // 100 Hz
+            0x09 => 5_000_000,  // 200 Hz
+            0x0A => 2_500_000,  // 400 Hz
+            0x0B => 1_250_000,  // 800 Hz
+            0x0C => 625_000,    // 1600 Hz
             _ => 10_000_000,
         }
     }
@@ -107,11 +107,12 @@ impl Bmi270 {
 
     fn update_state_machines(&mut self, sim_time_ns: u64) {
         if let Some(ready_ns) = self.init_pending_ready_ns
-            && sim_time_ns >= ready_ns {
-                self.init_pending_ready_ns = None;
-                self.initialized = true;
-                self.regs[0x21] = 0x01; // init_ok
-            }
+            && sim_time_ns >= ready_ns
+        {
+            self.init_pending_ready_ns = None;
+            self.initialized = true;
+            self.regs[0x21] = 0x01; // init_ok
+        }
         let period = self.acc_odr_period_ns();
         if sim_time_ns.saturating_sub(self.last_drdy_ns) >= period {
             self.last_drdy_ns = sim_time_ns;
@@ -202,7 +203,8 @@ impl Peripheral for Bmi270 {
                         // Real BMI270 takes ~20ms to run internal init after INIT_CTRL=1
                         self.initialized = false;
                         self.regs[0x21] = 0x00;
-                        self.init_pending_ready_ns = Some(req.sim_time_ns.saturating_add(CONFIG_INIT_NS));
+                        self.init_pending_ready_ns =
+                            Some(req.sim_time_ns.saturating_add(CONFIG_INIT_NS));
                     }
                 }
                 0x7E if !payload.is_empty() && payload[0] == 0xB6 => {

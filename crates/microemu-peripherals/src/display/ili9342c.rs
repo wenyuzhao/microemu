@@ -228,7 +228,10 @@ impl Peripheral for Ili9342c {
             id: self.id.clone(),
             kind: "ili9342c".to_string(),
             category: "display".to_string(),
-            description: format!("ILI9342C {}x{} SPI IPS LCD (60 Hz)", self.fb.width, self.fb.height),
+            description: format!(
+                "ILI9342C {}x{} SPI IPS LCD (60 Hz)",
+                self.fb.width, self.fb.height
+            ),
         }
     }
 

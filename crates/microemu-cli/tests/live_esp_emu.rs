@@ -30,7 +30,8 @@ async fn live_esp_emu_registers_all_six_boards_cleanly() {
     };
 
     let cpus = CpuBackendRegistry::with_builtins();
-    let boards = discover_boards(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../boards")).expect("discover boards/");
+    let boards = discover_boards(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../boards"))
+        .expect("discover boards/");
     assert_eq!(boards.len(), 6);
 
     for (idx, (_path, cfg)) in boards.into_iter().enumerate() {
@@ -42,7 +43,11 @@ async fn live_esp_emu_registers_all_six_boards_cleanly() {
         let mut child = Command::new(&esp_emu)
             .args([
                 "--chip",
-                cpus.get(&cfg.soc.chip).unwrap().descriptor().esp_emu_chip_flag.as_str(),
+                cpus.get(&cfg.soc.chip)
+                    .unwrap()
+                    .descriptor()
+                    .esp_emu_chip_flag
+                    .as_str(),
                 "--strap-mode",
                 "0x02",
                 "--psram-size",
@@ -70,7 +75,11 @@ async fn live_esp_emu_registers_all_six_boards_cleanly() {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert!(ready, "esp-emu did not open {cosim_addr} for board {}", cfg.board.id);
+        assert!(
+            ready,
+            "esp-emu did not open {cosim_addr} for board {}",
+            cfg.board.id
+        );
 
         // Verify --control-tcp ping
         let pong = ControlClient::new(&ctrl_addr)

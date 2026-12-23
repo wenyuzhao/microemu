@@ -418,7 +418,9 @@ async fn main() -> Result<()> {
                 McpTransport::Http => {
                     serve_mcp_http_with_shutdown(&bind, server, "/mcp", async {
                         let _ = tokio::signal::ctrl_c().await;
-                        info!("received Ctrl-C, shutting down MCP HTTP server and active sessions...");
+                        info!(
+                            "received Ctrl-C, shutting down MCP HTTP server and active sessions..."
+                        );
                     })
                     .await?;
                 }

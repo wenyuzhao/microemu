@@ -63,7 +63,8 @@ impl Ft6336 {
     }
 
     fn sync_touch_regs(&mut self) {
-        let active: Vec<TouchContact> = self.contacts.iter().copied().filter(|c| c.active).collect();
+        let active: Vec<TouchContact> =
+            self.contacts.iter().copied().filter(|c| c.active).collect();
         self.regs[0x00] = 0x00; // Device mode
         self.regs[0x01] = 0x00; // Gesture ID
         self.regs[0x02] = active.len() as u8;
@@ -129,11 +130,12 @@ impl Peripheral for Ft6336 {
         for c in &mut self.contacts {
             if c.active
                 && let Some(t) = c.release_at_ns
-                    && sim_time_ns >= t {
-                        c.active = false;
-                        c.release_at_ns = None;
-                        changed = true;
-                    }
+                && sim_time_ns >= t
+            {
+                c.active = false;
+                c.release_at_ns = None;
+                changed = true;
+            }
         }
         if changed {
             self.sync_touch_regs();

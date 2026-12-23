@@ -178,7 +178,9 @@ impl McpServer {
         // Notifications never produce a response.
         if matches!(
             method,
-            "notifications/initialized" | "notifications/cancelled" | "notifications/roots/list_changed"
+            "notifications/initialized"
+                | "notifications/cancelled"
+                | "notifications/roots/list_changed"
         ) || id.is_none()
         {
             return None;
@@ -246,7 +248,10 @@ impl McpServer {
                 "Invalid params: tools/call requires string 'name'",
             );
         };
-        let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+        let arguments = params
+            .get("arguments")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
 
         match call_tool(&self.sessions, name, arguments).await {
             Ok(outcome) => jsonrpc_ok(id, outcome.to_mcp_value()),
@@ -355,11 +360,9 @@ impl McpServer {
                             }),
                         )
                     }
-                    Err(e) => jsonrpc_error(
-                        id,
-                        ERR_INTERNAL,
-                        format!("Failed to list boards: {e:#}"),
-                    ),
+                    Err(e) => {
+                        jsonrpc_error(id, ERR_INTERNAL, format!("Failed to list boards: {e:#}"))
+                    }
                 }
             }
             "microemu://sessions" => {
@@ -386,8 +389,8 @@ impl McpServer {
             "microemu://session/active/state" => match self.sessions.get_session(None).await {
                 Ok(ctx) => {
                     let snap = ctx.handle.snapshot();
-                    let text = serde_json::to_string_pretty(&snap)
-                        .unwrap_or_else(|_| "{}".to_string());
+                    let text =
+                        serde_json::to_string_pretty(&snap).unwrap_or_else(|_| "{}".to_string());
                     jsonrpc_ok(
                         id,
                         json!({
@@ -473,11 +476,7 @@ impl McpServer {
             );
         };
         if name != "microemu-skill" {
-            return jsonrpc_error(
-                id,
-                ERR_INVALID_PARAMS,
-                format!("Unknown prompt: '{name}'"),
-            );
+            return jsonrpc_error(id, ERR_INVALID_PARAMS, format!("Unknown prompt: '{name}'"));
         }
 
         let topic = params

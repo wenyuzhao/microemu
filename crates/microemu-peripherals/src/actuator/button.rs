@@ -73,11 +73,12 @@ impl Peripheral for Button {
     fn tick(&mut self, sim_time_ns: u64, actions: &mut Vec<PeripheralAction>) {
         if self.pressed
             && let Some(t) = self.release_at_ns
-                && sim_time_ns >= t {
-                    self.pressed = false;
-                    self.release_at_ns = None;
-                    self.drive_state(sim_time_ns, actions);
-                }
+            && sim_time_ns >= t
+        {
+            self.pressed = false;
+            self.release_at_ns = None;
+            self.drive_state(sim_time_ns, actions);
+        }
     }
 
     fn on_host_command(

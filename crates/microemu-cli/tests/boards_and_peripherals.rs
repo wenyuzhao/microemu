@@ -242,8 +242,18 @@ fn displays_render_with_real_hardware_timing() {
     send_spi(&mut ssd, 17, true, vec![0x00, 0xFF], 1000, &mut actions);
     actions.clear();
     send_spi(&mut ssd, 17, false, vec![0x20], 1_000_000, &mut actions);
-    assert!(ssd.framebuffer().unwrap().busy, "SSD1677 should be BUSY right after 0x20");
-    assert!(actions.iter().any(|a| matches!(a, PeripheralAction::DriveGpio { pin: 18, high: true, at_ns: 1_000_000 })));
+    assert!(
+        ssd.framebuffer().unwrap().busy,
+        "SSD1677 should be BUSY right after 0x20"
+    );
+    assert!(actions.iter().any(|a| matches!(
+        a,
+        PeripheralAction::DriveGpio {
+            pin: 18,
+            high: true,
+            at_ns: 1_000_000
+        }
+    )));
     assert!(actions.iter().any(|a| matches!(a, PeripheralAction::DriveGpio { pin: 18, high: false, at_ns } if *at_ns >= 1_201_000_000)));
     // Mid-refresh at +500 ms: still busy and progressing
     ssd.tick(501_000_000, &mut actions);
@@ -275,8 +285,18 @@ fn displays_render_with_real_hardware_timing() {
     actions.clear();
     send_spi(&mut ed, 43, false, vec![0x17], 1_000_000, &mut actions);
     send_spi(&mut ed, 43, true, vec![0xA5], 1_000_000, &mut actions);
-    assert!(ed.framebuffer().unwrap().busy, "Spectra 6 must be BUSY during 15s refresh");
-    assert!(actions.iter().any(|a| matches!(a, PeripheralAction::DriveGpio { pin: 11, high: false, at_ns: 1_000_000 })));
+    assert!(
+        ed.framebuffer().unwrap().busy,
+        "Spectra 6 must be BUSY during 15s refresh"
+    );
+    assert!(actions.iter().any(|a| matches!(
+        a,
+        PeripheralAction::DriveGpio {
+            pin: 11,
+            high: false,
+            at_ns: 1_000_000
+        }
+    )));
     assert!(actions.iter().any(|a| matches!(a, PeripheralAction::DriveGpio { pin: 11, high: true, at_ns } if *at_ns == 15_301_000_000)));
     // Still busy at +5 s
     ed.tick(5_001_000_000, &mut actions);
@@ -352,7 +372,14 @@ fn displays_render_with_real_hardware_timing() {
     assert_eq!(&co.framebuffer().unwrap().rgb[0..3], &[0x00, 0x00, 0x00]);
     actions.clear();
     co.tick(16_666_667, &mut actions);
-    assert!(actions.iter().any(|a| matches!(a, PeripheralAction::DriveGpio { pin: 38, high: true, .. })));
+    assert!(actions.iter().any(|a| matches!(
+        a,
+        PeripheralAction::DriveGpio {
+            pin: 38,
+            high: true,
+            ..
+        }
+    )));
     assert_eq!(&co.framebuffer().unwrap().rgb[0..3], &[0xFF, 0x00, 0x00]);
     // Submit second frame (blue) and scanout at next 60 Hz VSYNC -> ~60 FPS
     co.on_spi(
@@ -390,7 +417,14 @@ fn displays_render_with_real_hardware_timing() {
         false,
     );
     send_spi(&mut ili, 35, false, vec![0x2C], 1_000_000, &mut actions);
-    send_spi(&mut ili, 35, true, vec![0x07, 0xE0], 1_000_000, &mut actions); // pure green RGB565
+    send_spi(
+        &mut ili,
+        35,
+        true,
+        vec![0x07, 0xE0],
+        1_000_000,
+        &mut actions,
+    ); // pure green RGB565
     ili.tick(16_666_667, &mut actions);
     let fb = ili.framebuffer().unwrap();
     assert_eq!(&fb.rgb[0..3], &[0x00, 0xFF, 0x00]);
@@ -522,7 +556,10 @@ fn touch_pmic_expander_sensor_wireless_and_servo_real_timing() {
         .unwrap();
     assert_eq!(u16::from_le_bytes([id[0], id[1]]), 0x2050);
     actions.clear();
-    pm1.on_i2c(&i2c_at(0x6E, vec![0x30, 0xFF, 0x17], 0, 50_000), &mut actions);
+    pm1.on_i2c(
+        &i2c_at(0x6E, vec![0x30, 0xFF, 0x17], 0, 50_000),
+        &mut actions,
+    );
     assert!(actions.iter().any(|a| matches!(
         a,
         PeripheralAction::VirtualPwmChanged { device, pin: 3, .. } if device == "pm1"
@@ -542,13 +579,23 @@ fn touch_pmic_expander_sensor_wireless_and_servo_real_timing() {
     actions.clear();
     pm1.tick(4_000_000_000, &mut actions);
     assert_eq!(pm1.snapshot().state["wdt_cnt_s"], 0);
-    assert!(actions.iter().any(|a| matches!(a, PeripheralAction::Log { .. })));
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, PeripheralAction::Log { .. }))
+    );
 
     // M5IOE1 NeoPixel RAM + virtual pin
     let mut ioe = M5ioe1::new("py32_ioe".into(), 0x6F, 12, 11, 12, Some(0x5343));
-    ioe.on_i2c(&i2c_at(0x6F, vec![0x30, 0x00, 0xF8], 0, 50_000), &mut actions);
+    ioe.on_i2c(
+        &i2c_at(0x6F, vec![0x30, 0x00, 0xF8], 0, 50_000),
+        &mut actions,
+    );
     ioe.on_i2c(&i2c_at(0x6F, vec![0x24, 0x4C], 0, 50_000), &mut actions);
-    assert_eq!(ioe.snapshot().state["leds"][0], serde_json::json!([255, 0, 0]));
+    assert_eq!(
+        ioe.snapshot().state["leds"][0],
+        serde_json::json!([255, 0, 0])
+    );
 
     // AXP2101, AW9523, IP2315, CW2015, INA226
     let mut axp = Axp2101::new("axp".into(), 0x34, 12, 11, 4100, true);
@@ -585,16 +632,28 @@ fn touch_pmic_expander_sensor_wireless_and_servo_real_timing() {
     let mut bm = Bm8563::new("rtc".into(), 0x51, 41, 42, None);
     // Set time to 00:00:10 at sim_time_ns = 1_000_000_000
     bm.on_i2c(
-        &i2c_at(0x51, vec![0x02, 0x10, 0x00, 0x00, 0x01, 0x01, 0x01, 0x26], 0, 1_000_000_000),
+        &i2c_at(
+            0x51,
+            vec![0x02, 0x10, 0x00, 0x00, 0x01, 0x01, 0x01, 0x26],
+            0,
+            1_000_000_000,
+        ),
         &mut actions,
     );
     let t5 = bm
         .on_i2c(&i2c_at(0x51, vec![0x02], 7, 6_000_000_000), &mut actions)
         .unwrap();
-    assert_eq!(t5[0] & 0x7F, 0x15, "BM8563 should advance exactly +5s in sim_time_ns");
+    assert_eq!(
+        t5[0] & 0x7F,
+        0x15,
+        "BM8563 should advance exactly +5s in sim_time_ns"
+    );
 
     let mut rx = Rx8130::new("rtc".into(), 0x32, 47, 48, None);
-    rx.on_i2c(&i2c_at(0x32, vec![0x20, 0xDE, 0xAD], 0, 50_000), &mut actions);
+    rx.on_i2c(
+        &i2c_at(0x32, vec![0x20, 0xDE, 0xAD], 0, 50_000),
+        &mut actions,
+    );
     assert_eq!(
         rx.on_i2c(&i2c_at(0x32, vec![0x20], 2, 50_000), &mut actions)
             .unwrap(),
@@ -717,42 +776,80 @@ fn touch_pmic_expander_sensor_wireless_and_servo_real_timing() {
         None,
         None,
     );
-    let lora_spi = |lora: &mut Sx1262, tx: Vec<u8>, sim_time_ns: u64, actions: &mut Vec<PeripheralAction>| {
-        let rx_len = tx.len();
-        lora.on_spi(
-            &SpiTransferRequest {
-                cs_pin: 41,
-                tx,
-                rx_len,
-                gpio_levels: 0,
-                cmd: None,
-                cmd_bits: 0,
-                addr: None,
-                addr_bits: 0,
-                dummy_bits: 0,
-                cs_held: false,
-                sim_time_ns,
-            },
-            actions,
-        )
-        .unwrap()
-    };
-    let ver = lora_spi(&mut lora, vec![0x1D, 0x03, 0x20, 0x00, 0, 0, 0, 0, 0, 0], 1000, &mut actions);
+    let lora_spi =
+        |lora: &mut Sx1262, tx: Vec<u8>, sim_time_ns: u64, actions: &mut Vec<PeripheralAction>| {
+            let rx_len = tx.len();
+            lora.on_spi(
+                &SpiTransferRequest {
+                    cs_pin: 41,
+                    tx,
+                    rx_len,
+                    gpio_levels: 0,
+                    cmd: None,
+                    cmd_bits: 0,
+                    addr: None,
+                    addr_bits: 0,
+                    dummy_bits: 0,
+                    cs_held: false,
+                    sim_time_ns,
+                },
+                actions,
+            )
+            .unwrap()
+        };
+    let ver = lora_spi(
+        &mut lora,
+        vec![0x1D, 0x03, 0x20, 0x00, 0, 0, 0, 0, 0, 0],
+        1000,
+        &mut actions,
+    );
     assert_eq!(&ver[4..10], b"SX1262");
     // Enable DIO1 for TX_DONE, set SF7/BW125/CR4_5, 8-byte payload, and start TX at 1 ms
-    lora_spi(&mut lora, vec![0x08, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00], 1_000_000, &mut actions);
+    lora_spi(
+        &mut lora,
+        vec![0x08, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00],
+        1_000_000,
+        &mut actions,
+    );
     lora_spi(&mut lora, vec![0x8B, 7, 4, 1, 0], 1_000_000, &mut actions);
-    lora_spi(&mut lora, vec![0x8C, 0x00, 0x08, 0x00, 8, 1, 0], 1_000_000, &mut actions);
+    lora_spi(
+        &mut lora,
+        vec![0x8C, 0x00, 0x08, 0x00, 8, 1, 0],
+        1_000_000,
+        &mut actions,
+    );
     actions.clear();
-    lora_spi(&mut lora, vec![0x83, 0x00, 0x00, 0x00], 1_000_000, &mut actions);
+    lora_spi(
+        &mut lora,
+        vec![0x83, 0x00, 0x00, 0x00],
+        1_000_000,
+        &mut actions,
+    );
     // At +5 ms TX is still on the air (SF7/BW125 8B ToA is ~36.1 ms)
-    let irq_early = lora_spi(&mut lora, vec![0x12, 0x00, 0x00, 0x00], 6_000_000, &mut actions);
+    let irq_early = lora_spi(
+        &mut lora,
+        vec![0x12, 0x00, 0x00, 0x00],
+        6_000_000,
+        &mut actions,
+    );
     assert_eq!(u16::from_be_bytes([irq_early[2], irq_early[3]]) & 0x0001, 0);
     // At +50 ms TX_DONE is asserted and DIO1 fired
     actions.clear();
     lora.tick(50_000_000, &mut actions);
-    assert!(actions.iter().any(|a| matches!(a, PeripheralAction::DriveGpio { pin: 5, high: true, .. })));
-    let irq_done = lora_spi(&mut lora, vec![0x12, 0x00, 0x00, 0x00], 50_000_000, &mut actions);
+    assert!(actions.iter().any(|a| matches!(
+        a,
+        PeripheralAction::DriveGpio {
+            pin: 5,
+            high: true,
+            ..
+        }
+    )));
+    let irq_done = lora_spi(
+        &mut lora,
+        vec![0x12, 0x00, 0x00, 0x00],
+        50_000_000,
+        &mut actions,
+    );
     assert_ne!(u16::from_be_bytes([irq_done[2], irq_done[3]]) & 0x0001, 0);
 
     // ST25R3916 NFC: IC Identity + real 500 us ISO14443-A REQA turnaround
@@ -780,7 +877,14 @@ fn touch_pmic_expander_sensor_wireless_and_servo_real_timing() {
     // At +600 us ATQA [0x04, 0x00] arrives and asserts INT
     actions.clear();
     nfc.tick(1_600_000, &mut actions);
-    assert!(actions.iter().any(|a| matches!(a, PeripheralAction::DriveGpio { pin: 46, high: true, .. })));
+    assert!(actions.iter().any(|a| matches!(
+        a,
+        PeripheralAction::DriveGpio {
+            pin: 46,
+            high: true,
+            ..
+        }
+    )));
     let atqa = nfc
         .on_i2c(&i2c_at(0x50, vec![0x9F], 2, 1_600_000), &mut actions)
         .unwrap();
@@ -828,7 +932,12 @@ fn touch_pmic_expander_sensor_wireless_and_servo_real_timing() {
     );
     actions.clear();
     // PING ID=1: FF FF 01 02 01 FB
-    bus.on_uart_tx(7, &[0xFF, 0xFF, 0x01, 0x02, 0x01, 0xFB], 1_000_000, &mut actions);
+    bus.on_uart_tx(
+        7,
+        &[0xFF, 0xFF, 0x01, 0x02, 0x01, 0xFB],
+        1_000_000,
+        &mut actions,
+    );
     assert!(actions.iter().any(|a| matches!(
         a,
         PeripheralAction::UartRx { data, at_ns, .. }
@@ -845,7 +954,10 @@ fn touch_pmic_expander_sensor_wireless_and_servo_real_timing() {
     // At +50 ms (340 steps @ 1920 steps/s takes ~177 ms), servo should be mid-travel (~556)
     bus.tick(51_000_000, &mut actions);
     let mid_pos = bus.snapshot().state["servos"][0]["pos"].as_u64().unwrap();
-    assert!(mid_pos > 470 && mid_pos < 780, "expected mid-travel pos, got {mid_pos}");
+    assert!(
+        mid_pos > 470 && mid_pos < 780,
+        "expected mid-travel pos, got {mid_pos}"
+    );
     assert_eq!(bus.snapshot().state["servos"][0]["moving"], true);
     // At +250 ms servo has arrived at 800 and stopped
     bus.tick(251_000_000, &mut actions);

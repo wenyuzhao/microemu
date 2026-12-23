@@ -38,7 +38,11 @@ impl Drop for TempDir {
 }
 
 fn find_fsck_vfat() -> Option<PathBuf> {
-    for candidate in ["/usr/sbin/fsck.vfat", "/sbin/fsck.vfat", "/usr/bin/fsck.vfat"] {
+    for candidate in [
+        "/usr/sbin/fsck.vfat",
+        "/sbin/fsck.vfat",
+        "/usr/bin/fsck.vfat",
+    ] {
         let p = Path::new(candidate);
         if p.exists() {
             return Some(p.to_path_buf());
@@ -62,7 +66,11 @@ fn extract_mbr_partition_1(img_path: &Path, out_path: &Path) -> (u32, u32) {
     let mut mbr = [0u8; 512];
     f.read_exact(&mut mbr).expect("read MBR");
     assert_eq!(&mbr[510..512], &[0x55, 0xAA], "MBR boot signature");
-    assert_eq!(mbr[446 + 4], 0x0C, "Partition 1 type should be 0x0C FAT32 LBA");
+    assert_eq!(
+        mbr[446 + 4],
+        0x0C,
+        "Partition 1 type should be 0x0C FAT32 LBA"
+    );
 
     let part_lba = u32::from_le_bytes(mbr[446 + 8..446 + 12].try_into().unwrap());
     let part_sectors = u32::from_le_bytes(mbr[446 + 12..446 + 16].try_into().unwrap());
@@ -349,15 +357,33 @@ fn artifact_store_operations_and_sanitization() {
     assert_eq!(store.root_dir(), tmp.path().join("uploads"));
 
     // ArtifactKind parsing & extension detection.
-    assert_eq!(ArtifactKind::from_filename("app.bin"), ArtifactKind::Firmware);
-    assert_eq!(ArtifactKind::from_filename("app.HEX"), ArtifactKind::Firmware);
+    assert_eq!(
+        ArtifactKind::from_filename("app.bin"),
+        ArtifactKind::Firmware
+    );
+    assert_eq!(
+        ArtifactKind::from_filename("app.HEX"),
+        ArtifactKind::Firmware
+    );
     assert_eq!(ArtifactKind::from_filename("app.elf"), ArtifactKind::Elf);
-    assert_eq!(ArtifactKind::from_filename("keys.efuse"), ArtifactKind::Efuse);
+    assert_eq!(
+        ArtifactKind::from_filename("keys.efuse"),
+        ArtifactKind::Efuse
+    );
     assert_eq!(ArtifactKind::from_filename("disk.img"), ArtifactKind::Sd);
     assert_eq!(ArtifactKind::from_filename("disk.fat32"), ArtifactKind::Sd);
-    assert_eq!(ArtifactKind::from_filename("custom.toml"), ArtifactKind::Board);
-    assert_eq!(ArtifactKind::from_filename("notes.txt"), ArtifactKind::Other);
-    assert_eq!(ArtifactKind::from_str("firmware").unwrap(), ArtifactKind::Firmware);
+    assert_eq!(
+        ArtifactKind::from_filename("custom.toml"),
+        ArtifactKind::Board
+    );
+    assert_eq!(
+        ArtifactKind::from_filename("notes.txt"),
+        ArtifactKind::Other
+    );
+    assert_eq!(
+        ArtifactKind::from_str("firmware").unwrap(),
+        ArtifactKind::Firmware
+    );
     assert_eq!(ArtifactKind::from_str("SD").unwrap(), ArtifactKind::Sd);
     assert!(ArtifactKind::from_str("invalid_kind").is_err());
 

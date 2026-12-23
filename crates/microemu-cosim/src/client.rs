@@ -137,7 +137,10 @@ pub fn build_claims(claims: &BusClaims) -> Vec<proto::Claim> {
 }
 
 /// Convert a `PeripheralAction` into an outbound `esp_cosim.v1.EmulatorMessage`, if applicable.
-pub fn action_to_proto(action: &PeripheralAction, dvp_session: u32) -> Option<proto::EmulatorMessage> {
+pub fn action_to_proto(
+    action: &PeripheralAction,
+    dvp_session: u32,
+) -> Option<proto::EmulatorMessage> {
     match action {
         PeripheralAction::DriveGpio { pin, high, at_ns } => Some(proto::EmulatorMessage {
             sim_time_ns: *at_ns,
@@ -306,9 +309,7 @@ impl CosimConnection {
 
         let topic_len = u16::from_le_bytes([buf[0], buf[1]]) as usize;
         if 2 + topic_len > frame_len {
-            bail!(
-                "invalid cosim topic length {topic_len} in {frame_len}-byte frame"
-            );
+            bail!("invalid cosim topic length {topic_len} in {frame_len}-byte frame");
         }
         let topic = String::from_utf8_lossy(&buf[2..2 + topic_len]).into_owned();
         let message = proto::EmulatorMessage::decode(&buf[2 + topic_len..])

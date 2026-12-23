@@ -106,16 +106,16 @@ impl SharedState {
     }
 
     fn dispatch_actions(&mut self, source_idx: usize, actions: Vec<PeripheralAction>) {
-        let mut queue: VecDeque<(usize, PeripheralAction)> = actions
-            .into_iter()
-            .map(|a| (source_idx, a))
-            .collect();
+        let mut queue: VecDeque<(usize, PeripheralAction)> =
+            actions.into_iter().map(|a| (source_idx, a)).collect();
 
         while let Some((src_idx, action)) = queue.pop_front() {
             match &action {
                 PeripheralAction::VirtualPinChanged { device, pin, high } => {
-                    if let Some(targets) =
-                        self.virtual_pin_routes.get(&(device.clone(), *pin)).cloned()
+                    if let Some(targets) = self
+                        .virtual_pin_routes
+                        .get(&(device.clone(), *pin))
+                        .cloned()
                     {
                         for tidx in targets {
                             let mut sub_actions = Vec::new();
@@ -138,8 +138,10 @@ impl SharedState {
                     duty_ratio,
                     freq_hz,
                 } => {
-                    if let Some(targets) =
-                        self.virtual_pin_routes.get(&(device.clone(), *pin)).cloned()
+                    if let Some(targets) = self
+                        .virtual_pin_routes
+                        .get(&(device.clone(), *pin))
+                        .cloned()
                     {
                         for tidx in targets {
                             let mut sub_actions = Vec::new();
@@ -163,9 +165,10 @@ impl SharedState {
                 _ => {
                     let sess = self.dvp_sessions.get(&src_idx).copied().unwrap_or(0);
                     if let Some(proto_msg) = action_to_proto(&action, sess)
-                        && let Some(tx) = self.outbound_tx.get(&src_idx) {
-                            let _ = tx.send(proto_msg);
-                        }
+                        && let Some(tx) = self.outbound_tx.get(&src_idx)
+                    {
+                        let _ = tx.send(proto_msg);
+                    }
                 }
             }
         }
@@ -174,9 +177,10 @@ impl SharedState {
     fn primary_display_index(&self) -> Option<usize> {
         if let Some(ref pid) = self.board.ui.primary_display
             && let Some(&idx) = self.id_to_index.get(pid)
-                && self.peripherals[idx].framebuffer().is_some() {
-                    return Some(idx);
-                }
+            && self.peripherals[idx].framebuffer().is_some()
+        {
+            return Some(idx);
+        }
         self.peripherals
             .iter()
             .position(|p| p.framebuffer().is_some())
@@ -511,7 +515,11 @@ impl MachineHandle {
         Err(anyhow!("control TCP is not configured for this session"))
     }
 
-    pub fn send_peripheral_command(&self, peripheral_id: String, command: HostCommand) -> Result<()> {
+    pub fn send_peripheral_command(
+        &self,
+        peripheral_id: String,
+        command: HostCommand,
+    ) -> Result<()> {
         if !self
             .state
             .lock()
@@ -1091,7 +1099,7 @@ impl Machine {
                         }
                         if let Some(rep) = report {
                             warn!("
-{}", rep.formatted);
+            {}", rep.formatted);
                         }
                         break;
                     }
@@ -1103,9 +1111,7 @@ impl Machine {
         for t in tasks {
             t.abort();
         }
-        if !child_exited
-            && let Some(ref mut r) = self.runner
-        {
+        if !child_exited && let Some(ref mut r) = self.runner {
             r.stop().await;
         }
         Ok(())

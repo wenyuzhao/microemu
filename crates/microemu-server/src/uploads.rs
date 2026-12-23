@@ -455,9 +455,8 @@ impl ArtifactStore {
         match fs::remove_file(&rec.path) {
             Ok(()) => Ok(true),
             Err(err) if err.kind() == ErrorKind::NotFound => Ok(true),
-            Err(err) => Err(err).with_context(|| {
-                format!("failed to delete artifact file {}", rec.path.display())
-            }),
+            Err(err) => Err(err)
+                .with_context(|| format!("failed to delete artifact file {}", rec.path.display())),
         }
     }
 }

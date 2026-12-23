@@ -57,7 +57,12 @@ impl Uc8279c {
         power: Option<PinRef>,
     ) -> Self {
         let bytes = (width as usize).div_ceil(8) * (height as usize);
-        let fb = Framebuffer::new(width, height, DisplayKind::EpdGray4, DisplayShape::RoundedRect);
+        let fb = Framebuffer::new(
+            width,
+            height,
+            DisplayKind::EpdGray4,
+            DisplayShape::RoundedRect,
+        );
         let prev_rgb = fb.rgb.clone();
         let target_rgb = fb.rgb.clone();
         Self {
@@ -208,7 +213,11 @@ impl Uc8279c {
         self.last_anim_step = step;
         if self.refresh_is_full && progress < 0.55 {
             let dark = progress < 0.30;
-            let c = if dark { [0x20, 0x20, 0x1E] } else { [0xF2, 0xF1, 0xEA] };
+            let c = if dark {
+                [0x20, 0x20, 0x1E]
+            } else {
+                [0xF2, 0xF1, 0xEA]
+            };
             for px in self.fb.rgb.as_chunks_mut::<3>().0 {
                 px.copy_from_slice(&c);
             }

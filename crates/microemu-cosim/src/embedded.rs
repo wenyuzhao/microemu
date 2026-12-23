@@ -167,8 +167,12 @@ fn set_executable(path: &Path) -> Result<()> {
         .with_context(|| format!("failed to stat '{}'", path.display()))?
         .permissions();
     perms.set_mode(0o755);
-    fs::set_permissions(path, perms)
-        .with_context(|| format!("failed to set executable permissions on '{}'", path.display()))
+    fs::set_permissions(path, perms).with_context(|| {
+        format!(
+            "failed to set executable permissions on '{}'",
+            path.display()
+        )
+    })
 }
 
 #[cfg(not(unix))]

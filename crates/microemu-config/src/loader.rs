@@ -12,8 +12,7 @@ pub fn parse_board_toml(content: &str) -> Result<BoardConfig> {
 pub fn load_board_file(path: &Path) -> Result<BoardConfig> {
     let text = fs::read_to_string(path)
         .with_context(|| format!("reading board config '{}'", path.display()))?;
-    parse_board_toml(&text)
-        .with_context(|| format!("parsing board config '{}'", path.display()))
+    parse_board_toml(&text).with_context(|| format!("parsing board config '{}'", path.display()))
 }
 
 /// Discover all `.toml` board definitions inside a directory (sorted by board id).
