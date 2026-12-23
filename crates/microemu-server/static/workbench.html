@@ -754,7 +754,7 @@
     <span class="badge" id="hdr-chip">NO SESSION</span>
     <span class="badge" id="hdr-sim-time">0.000 s</span>
     <span class="badge" id="hdr-speed">0.00x RT</span>
-    <span class="badge" id="hdr-ws">IDLE</span>
+    <span class="badge busy" id="hdr-ws" title="Connection-scoped WebSocket session">WS: CONNECTING...</span>
   </div>
 
   <nav class="tabs" role="tablist">
@@ -764,16 +764,21 @@
   </nav>
 </header>
 
+<div id="ws-reconnect-banner" class="banner warn" style="display:none; margin:10px 18px 0 18px; border-radius:8px; padding:8px 12px; font-size:12px;">
+  <strong>WebSocket disconnected</strong> — <span id="ws-reconnect-msg">Reconnecting to <code>/api/session/ws</code>... Closing this tab stops the emulator and cleans up all uploaded files.</span>
+</div>
+
 <!-- =====================================================================
      TAB 1: EMULATOR (LIVE MACHINE CONSOLE)
      ===================================================================== -->
 <section id="tab-emulator" class="tab-panel active">
   <div class="session-bar">
     <div class="row">
-      <label class="muted" for="session-select" style="font-weight:600;font-size:12px;">Session:</label>
-      <select id="session-select" style="min-width:240px" onchange="selectSession(this.value)"></select>
-      <button class="sm" onclick="refreshSessions()">Refresh</button>
+      <span class="muted" style="font-weight:600;font-size:12px;">Session:</span>
+      <span class="badge" id="session-status-badge">NO SESSION</span>
       <span class="kv" id="session-board-info"></span>
+      <button class="sm" onclick="refreshSessionState()">Refresh State</button>
+      <span class="kv muted" style="font-size:11px;">Tab-scoped: closing this tab automatically stops the emulator and cleans up all uploaded files.</span>
     </div>
     <div class="row">
       <button id="btn-screenshot" onclick="takeScreenshot()" disabled>Screenshot</button>
@@ -785,10 +790,10 @@
 
   <div id="emu-empty" class="empty-state">
     <h2>No Active Emulator Session</h2>
-    <p>Select a board, upload your ESP32 firmware (<code>.bin</code> / <code>.hex</code>) and optional <code>.elf</code> for BLE &amp; stack traces, and launch an emulated machine.</p>
+    <p>Each browser tab owns an isolated WebSocket session (<code>/api/session/ws</code>). Closing this tab automatically stops the emulator and deletes all uploaded artifacts.</p>
     <div class="row">
       <button class="primary" onclick="switchTab('configure')">Configure &amp; Launch Emulator</button>
-      <button onclick="refreshSessions()">Check Running Sessions</button>
+      <button onclick="refreshSessionState()">Refresh State</button>
     </div>
   </div>
 
@@ -989,8 +994,10 @@
 
       <div class="row">
         <input type="text" id="cfg-save-name" placeholder="custom-board.toml" style="flex:1; min-width:170px" />
-        <button onclick="saveBoardToml()">Save Board TOML</button>
+        <button onclick="saveBoardToml()" title="Validates via /api/boards/validate and saves to browser localStorage">Save Custom Board</button>
+        <button class="danger sm" id="btn-delete-custom-board" onclick="deleteCustomBoard()" style="display:none">Delete Custom</button>
       </div>
+      <div class="kv muted" style="font-size:11px;">Custom boards are saved in browser <code>localStorage</code> (<code>microemu_custom_boards</code>) and launched via <code>board_toml</code>.</div>
     </div>
 
     <!-- Right Column: Step 2 Uploads + Step 3 Launch -->
@@ -1123,8 +1130,8 @@
 
         <div class="form-grid">
           <label class="field">
-            Session ID (optional)
-            <input type="text" id="opt-session-id" placeholder="auto-generated" />
+            Session Scope
+            <input type="text" value="Connection-scoped (auto-cleaned on tab close)" readonly style="opacity:0.75; cursor:default;" />
           </label>
           <label class="field">
             GDB Port (optional)
@@ -1188,7 +1195,7 @@
         <div class="row">
           <label class="check">
             <input type="radio" name="hw-fw-src" value="server" id="hw-src-server" checked onchange="updateHwFwSourceUi()" />
-            Server Upload
+            Uploaded Artifact (Browser RAM)
           </label>
           <label class="check">
             <input type="radio" name="hw-fw-src" value="local" id="hw-src-local" onchange="updateHwFwSourceUi()" />
@@ -1336,7 +1343,7 @@
 
         <div class="row">
           <select id="hw-crash-elf-select" style="flex:1; min-width:200px">
-            <option value="">-- Optional: select uploaded .elf to symbolize --</option>
+            <option value="">-- Optional: select uploaded .elf (browser RAM) --</option>
           </select>
           <button class="primary" id="btn-hw-analyze" onclick="hwAnalyzeCrash()">Analyze &amp; Symbolize Crash</button>
         </div>
@@ -1571,13 +1578,29 @@ void microemu_sd_handle_line(const char *line) {
 // =========================================================================
 // Global State
 // =========================================================================
+const CUSTOM_BOARDS_KEY = 'microemu_custom_boards';
+const WS_UPLOAD_CHUNK_SIZE = 512 * 1024;
+const WS_MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
+
 const appState = {
   activeTab: 'emulator',
-  sessions: [],
   activeSessionId: null,
+  sessionRunning: false,
+  sessionBoardName: null,
+  sessionChip: null,
+
   ws: null,
+  wsConnected: false,
+  wsEverConnected: false,
   wsSessionId: null,
+  wsUploadStorage: null,
   wsReconnectTimer: null,
+  wsReconnectAttempts: 0,
+  wsRpcSeq: 1,
+  wsPending: new Map(), // id -> { resolve, reject, op, timer }
+  wsOpenWaiters: [],
+  wsUploadChain: Promise.resolve(),
+
   currentBlobUrl: null,
   snapshot: null,
   pointerDown: false,
@@ -1586,10 +1609,12 @@ const appState = {
   buttonRefs: new Map(),
 
   boards: [],
+  customBoards: [],
   loadedBoardId: null,
   loadedBoardToml: '',
 
   uploads: [],
+  localArtifacts: new Map(), // uploadId -> { file, bytes, filename, kind, size_bytes }
   selectedArtifacts: {
     firmware: null,
     elf: null,
@@ -1696,59 +1721,306 @@ function switchTab(tab) {
 }
 
 // =========================================================================
-// TAB 1: Emulator Sessions & WebSocket
+// Base64 Helpers (prefer window.EspWebFlasher, safe chunked fallback)
 // =========================================================================
-async function refreshSessions(preferredId = null) {
-  try {
-    const data = await apiJson('/api/sessions');
-    const sessions = Array.isArray(data.sessions) ? data.sessions : [];
-    appState.sessions = sessions;
+function encodeBytesBase64(bytes) {
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (window.EspWebFlasher && typeof window.EspWebFlasher.bytesToBase64 === 'function') {
+    return window.EspWebFlasher.bytesToBase64(u8);
+  }
+  let bin = '';
+  const step = 0x8000;
+  for (let i = 0; i < u8.length; i += step) {
+    bin += String.fromCharCode.apply(null, u8.subarray(i, Math.min(u8.length, i + step)));
+  }
+  return btoa(bin);
+}
 
-    const sel = document.getElementById('session-select');
-    sel.innerHTML = '';
+function decodeBase64Bytes(b64) {
+  if (window.EspWebFlasher && typeof window.EspWebFlasher.base64ToBytes === 'function') {
+    return window.EspWebFlasher.base64ToBytes(b64);
+  }
+  const clean = String(b64 || '').replace(/\s+/g, '');
+  if (!clean) return new Uint8Array(0);
+  const bin = atob(clean);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
 
-    if (sessions.length === 0) {
-      const opt = document.createElement('option');
-      opt.value = '';
-      opt.textContent = '-- No active sessions --';
-      sel.appendChild(opt);
-      setActiveSession(null);
-      return;
-    }
-
-    for (const s of sessions) {
-      const opt = document.createElement('option');
-      opt.value = s.session_id;
-      const flags = [];
-      if (s.crashed) flags.push('CRASHED');
-      else if (s.running) flags.push('running');
-      else flags.push(s.status || 'stopped');
-      opt.textContent = `${s.session_id} — ${s.board_name || s.board_id} [${flags.join(', ')}]`;
-      sel.appendChild(opt);
-    }
-
-    const target =
-      (preferredId && sessions.some((s) => s.session_id === preferredId) && preferredId) ||
-      (appState.activeSessionId && sessions.some((s) => s.session_id === appState.activeSessionId) && appState.activeSessionId) ||
-      (data.active_session && sessions.some((s) => s.session_id === data.active_session) && data.active_session) ||
-      sessions[0].session_id;
-
-    sel.value = target;
-    if (target !== appState.activeSessionId || !appState.ws) {
-      setActiveSession(target);
-    }
-  } catch (err) {
-    toast(`Failed to list sessions: ${err.message}`, 'err');
+// =========================================================================
+// Connection-Scoped WebSocket RPC Transport (/api/session/ws)
+// =========================================================================
+function updateWsBadge() {
+  const badge = document.getElementById('hdr-ws');
+  if (!badge) return;
+  if (appState.wsConnected) {
+    const mode = String(appState.wsUploadStorage || 'RAM').toUpperCase();
+    badge.textContent = `WS: CONNECTED (${mode})`;
+    badge.className = 'badge live';
+    badge.title = `Connected (session ${appState.wsSessionId || ''}, upload storage: ${mode}). Closing this tab stops the emulator and cleans up all uploaded files.`;
+  } else if (appState.wsEverConnected) {
+    badge.textContent = 'WS: RECONNECTING...';
+    badge.className = 'badge err';
+    badge.title = 'Disconnected from /api/session/ws — reconnecting...';
+  } else {
+    badge.textContent = 'WS: CONNECTING...';
+    badge.className = 'badge busy';
+    badge.title = 'Connecting to /api/session/ws...';
   }
 }
 
-function selectSession(sessionId) {
-  setActiveSession(sessionId || null);
+function setWsReconnectBanner(show, msg = '') {
+  const banner = document.getElementById('ws-reconnect-banner');
+  const msgEl = document.getElementById('ws-reconnect-msg');
+  if (!banner) return;
+  banner.style.display = show ? 'flex' : 'none';
+  if (msg && msgEl) msgEl.textContent = msg;
 }
 
-function setActiveSession(sessionId) {
-  appState.activeSessionId = sessionId;
-  const hasSession = !!sessionId;
+function resolveWsOpenWaiters(err = null) {
+  const waiters = appState.wsOpenWaiters.splice(0, appState.wsOpenWaiters.length);
+  for (const w of waiters) {
+    clearTimeout(w.timer);
+    if (err) w.reject(err);
+    else w.resolve();
+  }
+}
+
+function rejectAllPendingWsCalls(err) {
+  for (const [id, entry] of appState.wsPending.entries()) {
+    appState.wsPending.delete(id);
+    clearTimeout(entry.timer);
+    entry.reject(err);
+  }
+}
+
+function ensureWsOpen(timeoutMs = 8000) {
+  if (appState.ws && appState.ws.readyState === WebSocket.OPEN) {
+    return Promise.resolve();
+  }
+  if (!appState.ws || appState.ws.readyState === WebSocket.CLOSED) {
+    connectSessionWs();
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      appState.wsOpenWaiters = appState.wsOpenWaiters.filter((w) => w.timer !== timer);
+      reject(new Error('WebSocket connection timed out'));
+    }, timeoutMs);
+    appState.wsOpenWaiters.push({ resolve, reject, timer });
+  });
+}
+
+async function wsCall(op, params = {}, timeoutMs = 60000) {
+  await ensureWsOpen();
+  const ws = appState.ws;
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    throw new Error('WebSocket is not connected');
+  }
+  const id = appState.wsRpcSeq++;
+  const payload = Object.assign({}, params, { id, op });
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      if (appState.wsPending.has(id)) {
+        appState.wsPending.delete(id);
+        reject(new Error(`WS RPC timeout for op "${op}"`));
+      }
+    }, timeoutMs);
+    appState.wsPending.set(id, { resolve, reject, op, timer });
+    try {
+      ws.send(JSON.stringify(payload));
+    } catch (err) {
+      appState.wsPending.delete(id);
+      clearTimeout(timer);
+      reject(err);
+    }
+  });
+}
+
+async function waitWsBackpressure(ws, maxBuffered = WS_MAX_BUFFERED_BYTES) {
+  while (ws && ws.readyState === WebSocket.OPEN && ws.bufferedAmount > maxBuffered) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    throw new Error('WebSocket closed during binary upload');
+  }
+}
+
+function wsUploadFile(fileOrBytes, filename, kind, onProgress = null) {
+  // Serialize binary chunk streams so concurrent uploads never interleave frames
+  const run = async () => {
+    await ensureWsOpen();
+    const isFile = (typeof File !== 'undefined' && fileOrBytes instanceof File) ||
+      (fileOrBytes && typeof fileOrBytes.arrayBuffer === 'function' && !(fileOrBytes instanceof Uint8Array));
+    const bytes = fileOrBytes instanceof Uint8Array
+      ? fileOrBytes
+      : new Uint8Array(isFile ? await fileOrBytes.arrayBuffer() : fileOrBytes);
+
+    const begin = await wsCall('upload_begin', { filename, kind });
+    const uploadId = begin && begin.upload_id;
+    if (!uploadId) {
+      throw new Error('upload_begin did not return an upload_id');
+    }
+
+    const ws = appState.ws;
+    const total = bytes.length;
+    let sent = 0;
+    for (let offset = 0; offset < total; offset += WS_UPLOAD_CHUNK_SIZE) {
+      await waitWsBackpressure(ws);
+      const end = Math.min(total, offset + WS_UPLOAD_CHUNK_SIZE);
+      ws.send(bytes.subarray(offset, end));
+      sent = end;
+      if (onProgress) onProgress(sent, total);
+    }
+    if (total === 0 && onProgress) onProgress(0, 0);
+
+    const record = await wsCall('upload_finish', { upload_id: uploadId }, 120000);
+    appState.localArtifacts.set(record.id, {
+      file: isFile ? fileOrBytes : null,
+      bytes,
+      filename: record.filename || filename,
+      kind: record.kind || kind,
+      size_bytes: record.size_bytes != null ? record.size_bytes : bytes.length,
+    });
+    return record;
+  };
+  const next = appState.wsUploadChain.then(run, run);
+  appState.wsUploadChain = next.catch(() => {});
+  return next;
+}
+
+function connectSessionWs() {
+  if (appState.wsReconnectTimer) {
+    clearTimeout(appState.wsReconnectTimer);
+    appState.wsReconnectTimer = null;
+  }
+  if (appState.ws && (appState.ws.readyState === WebSocket.OPEN || appState.ws.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+
+  updateWsBadge();
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(`${proto}//${location.host}/api/session/ws`);
+  ws.binaryType = 'blob';
+  appState.ws = ws;
+
+  ws.onopen = () => {
+    if (appState.ws !== ws) return;
+    appState.wsConnected = true;
+    appState.wsEverConnected = true;
+    appState.wsReconnectAttempts = 0;
+    updateWsBadge();
+    setWsReconnectBanner(false);
+    resolveWsOpenWaiters();
+  };
+
+  ws.onmessage = (evt) => {
+    if (appState.ws !== ws) return;
+    if (evt.data instanceof Blob) {
+      applyPngBlob(evt.data);
+      return;
+    }
+    if (evt.data instanceof ArrayBuffer) {
+      applyPngBlob(new Blob([evt.data], { type: 'image/png' }));
+      return;
+    }
+    if (typeof evt.data !== 'string') return;
+    let msg = null;
+    try {
+      msg = JSON.parse(evt.data);
+    } catch (_) {
+      return;
+    }
+    if (!msg || typeof msg !== 'object') return;
+
+    switch (msg.type) {
+      case 'welcome': {
+        appState.wsSessionId = msg.ws_session_id || null;
+        appState.wsUploadStorage = msg.upload_storage || 'RAM';
+        updateWsBadge();
+        setWsReconnectBanner(false);
+        loadUploads();
+        refreshSessionState(true);
+        break;
+      }
+      case 'reply': {
+        const entry = appState.wsPending.get(msg.id);
+        if (!entry) return;
+        appState.wsPending.delete(msg.id);
+        clearTimeout(entry.timer);
+        if (msg.ok) {
+          entry.resolve(msg.result);
+        } else {
+          entry.reject(new Error(msg.error || `RPC "${entry.op}" failed`));
+        }
+        break;
+      }
+      case 'state': {
+        if (msg.snapshot) {
+          if (!appState.activeSessionId && msg.snapshot.session_id) {
+            setActiveSession(msg.snapshot.session_id, { fetchState: false, refreshSd: false });
+          }
+          applySnapshot(msg.snapshot);
+        }
+        break;
+      }
+      case 'session_exited': {
+        handleSessionExited(msg.status, msg.crash);
+        break;
+      }
+      default:
+        break;
+    }
+  };
+
+  ws.onclose = () => {
+    if (appState.ws !== ws) return;
+    appState.ws = null;
+    appState.wsConnected = false;
+    appState.wsSessionId = null;
+    appState.wsUploadStorage = null;
+    const err = new Error('WebSocket disconnected');
+    resolveWsOpenWaiters(err);
+    rejectAllPendingWsCalls(err);
+    updateWsBadge();
+
+    // Closing/dropping the WS terminates any previous server-side connection session.
+    if (appState.activeSessionId) {
+      appState.sessionRunning = false;
+      updateSessionStatusBadge('DISCONNECTED', 'err');
+    }
+
+    appState.wsReconnectAttempts += 1;
+    const delayMs = Math.min(5000, 1000 * appState.wsReconnectAttempts);
+    setWsReconnectBanner(
+      true,
+      `Lost connection to /api/session/ws. Reconnecting in ${(delayMs / 1000).toFixed(0)}s... (Note: a new connection starts a fresh isolated session; closing the tab stops the emulator and cleans up all uploaded files.)`
+    );
+    appState.wsReconnectTimer = setTimeout(() => {
+      appState.wsReconnectTimer = null;
+      connectSessionWs();
+    }, delayMs);
+  };
+
+  ws.onerror = () => {
+    try { ws.close(); } catch (_) {}
+  };
+}
+
+// =========================================================================
+// TAB 1: Emulator Session UI & Actions (via wsCall)
+// =========================================================================
+function updateSessionStatusBadge(label, cls = '') {
+  const el = document.getElementById('session-status-badge');
+  if (!el) return;
+  el.textContent = label;
+  el.className = 'badge' + (cls ? ' ' + cls : '');
+}
+
+function setActiveSession(sessionId, opts = {}) {
+  const { fetchState = true, refreshSd = true, boardName = null, chip = null } = opts;
+  appState.activeSessionId = sessionId || null;
+  const hasSession = !!appState.activeSessionId;
 
   document.getElementById('emu-empty').style.display = hasSession ? 'none' : 'flex';
   document.getElementById('emu-workspace').style.display = hasSession ? 'grid' : 'none';
@@ -1758,7 +2030,9 @@ function setActiveSession(sessionId) {
   document.getElementById('btn-stop-session').disabled = !hasSession;
 
   if (!hasSession) {
-    disconnectWs();
+    appState.sessionRunning = false;
+    appState.sessionBoardName = null;
+    appState.sessionChip = null;
     appState.snapshot = null;
     appState.peripheralRegistryKey = null;
     appState.peripheralUpdaters.clear();
@@ -1766,15 +2040,29 @@ function setActiveSession(sessionId) {
     document.getElementById('hdr-chip').textContent = 'NO SESSION';
     document.getElementById('hdr-sim-time').textContent = '0.000 s';
     document.getElementById('hdr-speed').textContent = '0.00x RT';
-    const wsBadge = document.getElementById('hdr-ws');
-    wsBadge.textContent = 'IDLE';
-    wsBadge.className = 'badge';
     document.getElementById('session-board-info').textContent = '';
+    updateSessionStatusBadge('NO SESSION', '');
+    if (appState.currentBlobUrl) {
+      URL.revokeObjectURL(appState.currentBlobUrl);
+      appState.currentBlobUrl = null;
+    }
+    const img = document.getElementById('screen');
+    if (img) img.removeAttribute('src');
     resetEmuSdUi();
     return;
   }
 
-  // Clear stale screen & peripheral cards when switching sessions
+  appState.sessionRunning = true;
+  if (boardName) appState.sessionBoardName = boardName;
+  if (chip) appState.sessionChip = chip;
+  updateSessionStatusBadge('RUNNING', 'live');
+  if (boardName || chip) {
+    document.getElementById('session-board-info').innerHTML =
+      `<strong>${escHtml(boardName || sessionId)}</strong>${chip ? ` (${escHtml(chip)})` : ''}`;
+    if (chip) document.getElementById('hdr-chip').textContent = String(chip).toUpperCase();
+  }
+
+  // Clear stale screen & peripheral cards when starting a new session
   appState.peripheralRegistryKey = null;
   appState.peripheralUpdaters.clear();
   appState.buttonRefs.clear();
@@ -1782,87 +2070,62 @@ function setActiveSession(sessionId) {
   document.getElementById('button-bar').innerHTML = '';
   document.getElementById('emu-crash-panel').style.display = 'none';
 
-  // Fetch initial snapshot right away for snappy UX, then stream via WebSocket
-  fetchSessionState(sessionId);
-  connectWs(sessionId);
-  appState.emuSdPath = '/';
-  emuSdRefresh();
+  if (fetchState) refreshSessionState(true);
+  if (refreshSd) {
+    appState.emuSdPath = '/';
+    emuSdRefresh();
+  }
 }
 
-async function fetchSessionState(sessionId) {
+async function refreshSessionState(silent = false) {
+  if (!appState.wsConnected) {
+    if (!silent) toast('WebSocket is not connected yet', 'err');
+    return;
+  }
   try {
-    const snap = await apiJson(`/api/sessions/${encodeURIComponent(sessionId)}/state`);
-    if (appState.activeSessionId === sessionId) {
+    const snap = await wsCall('get_state');
+    if (snap && (snap.board || snap.chip || snap.session_id || snap.peripherals)) {
+      if (!appState.activeSessionId) {
+        setActiveSession(snap.session_id || 'active', {
+          fetchState: false,
+          refreshSd: true,
+          boardName: (snap.board && snap.board.name) || null,
+          chip: snap.chip || null,
+        });
+      }
       applySnapshot(snap);
+    } else if (appState.activeSessionId) {
+      setActiveSession(null);
     }
-  } catch (_) {}
-}
-
-function disconnectWs() {
-  if (appState.wsReconnectTimer) {
-    clearTimeout(appState.wsReconnectTimer);
-    appState.wsReconnectTimer = null;
-  }
-  appState.wsSessionId = null;
-  if (appState.ws) {
-    const old = appState.ws;
-    appState.ws = null;
-    old.onopen = null;
-    old.onmessage = null;
-    old.onclose = null;
-    old.onerror = null;
-    try { old.close(); } catch (_) {}
+  } catch (err) {
+    if (appState.activeSessionId) {
+      // Server may have restarted / fresh WS has no session running
+      if (/no active session|not running|no session/i.test(String(err.message || ''))) {
+        setActiveSession(null);
+      }
+    }
+    if (!silent && !/no active session|not running|no session/i.test(String(err.message || ''))) {
+      toast(`Failed to get session state: ${err.message}`, 'err');
+    }
   }
 }
 
-function connectWs(sessionId) {
-  disconnectWs();
-  if (!sessionId) return;
-
-  appState.wsSessionId = sessionId;
-  const badge = document.getElementById('hdr-ws');
-  badge.textContent = 'CONNECTING...';
-  badge.className = 'badge busy';
-
-  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const ws = new WebSocket(`${proto}//${location.host}/api/sessions/${encodeURIComponent(sessionId)}/ws`);
-  ws.binaryType = 'blob';
-  appState.ws = ws;
-
-  ws.onopen = () => {
-    if (appState.ws !== ws) return;
-    badge.textContent = 'LIVE WS 60Hz';
-    badge.className = 'badge live';
-  };
-
-  ws.onmessage = (evt) => {
-    if (appState.ws !== ws) return;
-    if (typeof evt.data === 'string') {
-      try {
-        applySnapshot(JSON.parse(evt.data));
-      } catch (_) {}
-    } else if (evt.data instanceof Blob) {
-      applyPngBlob(evt.data);
-    }
-  };
-
-  ws.onclose = () => {
-    if (appState.ws !== ws) return;
-    appState.ws = null;
-    if (appState.activeSessionId === sessionId) {
-      badge.textContent = 'RECONNECTING...';
-      badge.className = 'badge busy';
-      appState.wsReconnectTimer = setTimeout(() => {
-        if (appState.activeSessionId === sessionId) {
-          connectWs(sessionId);
-        }
-      }, 1000);
-    }
-  };
-
-  ws.onerror = () => {
-    try { ws.close(); } catch (_) {}
-  };
+function handleSessionExited(status, crash) {
+  appState.sessionRunning = false;
+  const hasCrash = !!crash;
+  if (hasCrash) {
+    updateSessionStatusBadge('CRASHED', 'err');
+    renderSessionCrash(crash);
+    toast(`Emulator crashed: ${crash.reason || 'see stack trace'}`, 'err');
+  } else {
+    const label = status ? `EXITED (${String(status).toUpperCase()})` : 'EXITED';
+    updateSessionStatusBadge(label, 'warn');
+    toast(`Emulator session exited${status ? ': ' + status : ''}`, 'info');
+  }
+  document.getElementById('btn-hard-reset').disabled = true;
+  document.getElementById('btn-soft-reset').disabled = true;
+  document.getElementById('btn-stop-session').disabled = true;
+  stopEmuAutoSync();
 }
 
 function applyPngBlob(blob) {
@@ -1882,10 +2145,7 @@ function applyPngBlob(blob) {
 async function resetSession(soft) {
   if (!appState.activeSessionId) return;
   try {
-    await apiJson(`/api/sessions/${encodeURIComponent(appState.activeSessionId)}/reset`, {
-      method: 'POST',
-      body: JSON.stringify({ soft: !!soft }),
-    });
+    await wsCall('reset', { soft: !!soft });
     toast(soft ? 'Soft reset triggered' : 'Hard reset triggered', 'ok');
   } catch (err) {
     toast(`Reset failed: ${err.message}`, 'err');
@@ -1896,11 +2156,9 @@ async function stopActiveSession() {
   const id = appState.activeSessionId;
   if (!id) return;
   try {
-    await apiJson(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    await wsCall('stop');
     toast(`Stopped session ${id}`, 'ok');
-    disconnectWs();
-    appState.activeSessionId = null;
-    await refreshSessions();
+    setActiveSession(null);
   } catch (err) {
     toast(`Stop failed: ${err.message}`, 'err');
   }
@@ -1910,66 +2168,42 @@ async function takeScreenshot() {
   const id = appState.activeSessionId;
   if (!id) return;
   try {
-    const resp = await fetch(`/api/sessions/${encodeURIComponent(id)}/screenshot?download=1`);
-    if (!resp.ok) throw new Error(`${resp.status} ${await resp.text()}`);
-    const disp = resp.headers.get('Content-Disposition') || '';
-    const m = disp.match(/filename="?([^";]+)"?/i);
-    const filename = m ? m[1] : `microemu-${id}.png`;
-    const blob = await resp.blob();
-    const url = URL.createObjectURL(blob);
-    try {
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-    } finally {
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }
+    const res = await wsCall('screenshot');
+    if (!res || !res.data_base64) throw new Error('No image data returned');
+    const bytes = decodeBase64Bytes(res.data_base64);
+    const filename = `microemu-${id}-${res.generation != null ? res.generation : Date.now()}.png`;
+    triggerBytesDownload(bytes, filename);
   } catch (err) {
     toast(`Screenshot failed: ${err.message}`, 'err');
   }
 }
 
 async function sendTouch(body) {
-  const id = appState.activeSessionId;
-  if (!id) return;
+  if (!appState.activeSessionId || !appState.wsConnected) return;
+  const payload = Object.assign({}, body);
+  // RPC uses `id` for request correlation, so always use `pointer_id`.
+  if (payload.id !== undefined) {
+    if (payload.pointer_id === undefined) payload.pointer_id = payload.id;
+    delete payload.id;
+  }
   try {
-    await fetch(`/api/sessions/${encodeURIComponent(id)}/touch`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
+    await wsCall('touch', payload);
   } catch (_) {}
 }
 
 async function sendButton(peripheral_id, action, duration_ms) {
-  const id = appState.activeSessionId;
-  if (!id) return;
+  if (!appState.activeSessionId || !appState.wsConnected) return;
   const payload = { peripheral_id, action };
   if (duration_ms !== undefined) payload.duration_ms = duration_ms;
   try {
-    await fetch(`/api/sessions/${encodeURIComponent(id)}/button`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
+    await wsCall('button', payload);
   } catch (_) {}
 }
 
 async function sendPeripheralCmd(peripheral_id, command) {
-  const id = appState.activeSessionId;
-  if (!id) return;
+  if (!appState.activeSessionId || !appState.wsConnected) return;
   try {
-    const res = await fetch(`/api/sessions/${encodeURIComponent(id)}/command`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ peripheral_id, command }),
-    });
-    if (!res.ok) {
-      toast(`Command failed (${res.status})`, 'err');
-    }
+    await wsCall('command', { peripheral_id, command });
   } catch (err) {
     toast(`Command error: ${err.message}`, 'err');
   }
@@ -2002,7 +2236,7 @@ function screenCoords(evt) {
     if (!disp || !disp.touch_id || !pt) return;
     appState.pointerDown = true;
     try { screenEl.setPointerCapture(e.pointerId); } catch (_) {}
-    sendTouch({ peripheral_id: disp.touch_id, action: 'down', x: pt.x, y: pt.y, id: 0 });
+    sendTouch({ peripheral_id: disp.touch_id, action: 'down', x: pt.x, y: pt.y, pointer_id: 0 });
   });
 
   screenEl.addEventListener('pointermove', (e) => {
@@ -2011,7 +2245,7 @@ function screenCoords(evt) {
     if (!appState.pointerDown) return;
     const disp = appState.snapshot && appState.snapshot.display;
     if (!disp || !disp.touch_id || !pt) return;
-    sendTouch({ peripheral_id: disp.touch_id, action: 'move', x: pt.x, y: pt.y, id: 0 });
+    sendTouch({ peripheral_id: disp.touch_id, action: 'move', x: pt.x, y: pt.y, pointer_id: 0 });
   });
 
   screenEl.addEventListener('pointerleave', () => {
@@ -2025,7 +2259,7 @@ function screenCoords(evt) {
     appState.pointerDown = false;
     const disp = appState.snapshot && appState.snapshot.display;
     if (disp && disp.touch_id) {
-      sendTouch({ peripheral_id: disp.touch_id, action: 'up', id: 0 });
+      sendTouch({ peripheral_id: disp.touch_id, action: 'up', pointer_id: 0 });
     }
   };
   window.addEventListener('pointerup', endTouch);
@@ -2045,6 +2279,13 @@ function applySnapshot(snap) {
   document.getElementById('hdr-chip').textContent = (snap.chip || 'UNKNOWN').toUpperCase();
   document.getElementById('hdr-sim-time').textContent = ((snap.sim_time_ns || 0) / 1e9).toFixed(3) + ' s';
   document.getElementById('hdr-speed').textContent = (snap.realtime_ratio || 0).toFixed(2) + 'x RT';
+  if (snap.last_crash) {
+    updateSessionStatusBadge('CRASHED', 'err');
+  } else if (snap.running === false) {
+    updateSessionStatusBadge(snap.status ? String(snap.status).toUpperCase() : 'EXITED', 'warn');
+  } else if (appState.sessionRunning) {
+    updateSessionStatusBadge('RUNNING', 'live');
+  }
 
   // Display bezel & HUD
   const bezel = document.getElementById('bezel');
@@ -2136,11 +2377,8 @@ async function resymbolizeSessionCrash() {
   const btn = document.getElementById('btn-resymbolize');
   btn.disabled = true;
   try {
-    const body = elfId ? { elf_upload_id: elfId } : {};
-    const res = await apiJson(`/api/sessions/${encodeURIComponent(id)}/crash`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    });
+    const params = elfId ? { elf_upload_id: elfId } : {};
+    const res = await wsCall('get_crash', params);
     if (res.crash) {
       renderSessionCrash(res.crash);
       toast(res.crash.symbolized ? 'Crash stack trace symbolized!' : 'Crash refreshed (no symbols resolved)', 'ok');
@@ -2648,44 +2886,134 @@ function renderEventLog() {
 // =========================================================================
 // TAB 2: Configure & Launch (Boards, TOML Validation, Uploads, Launch)
 // =========================================================================
-async function loadBoards() {
+function loadCustomBoardsFromStorage() {
   try {
-    const data = await apiJson('/api/boards');
-    appState.boards = Array.isArray(data.boards) ? data.boards : [];
-    document.getElementById('cfg-boards-dir').textContent = data.boards_dir || '';
-
-    const sel = document.getElementById('cfg-board-select');
-    const prev = sel.value;
-    sel.innerHTML = '';
-
-    if (appState.boards.length === 0) {
-      sel.innerHTML = '<option value="">No boards found</option>';
-      return;
+    const raw = localStorage.getItem(CUSTOM_BOARDS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) return parsed.filter((b) => b && b.id && typeof b.toml === 'string');
+    if (parsed && typeof parsed === 'object') {
+      return Object.entries(parsed).map(([id, val]) => {
+        if (typeof val === 'string') return { id, name: id, toml: val };
+        return Object.assign({ id, name: id }, val);
+      }).filter((b) => typeof b.toml === 'string');
     }
+    return [];
+  } catch (_) {
+    return [];
+  }
+}
 
+function saveCustomBoardsToStorage(boards) {
+  localStorage.setItem(CUSTOM_BOARDS_KEY, JSON.stringify(boards));
+  appState.customBoards = boards;
+}
+
+function isCustomBoardValue(val) {
+  return typeof val === 'string' && val.startsWith('custom:');
+}
+
+function updateCustomBoardDeleteBtn() {
+  const btn = document.getElementById('btn-delete-custom-board');
+  const sel = document.getElementById('cfg-board-select');
+  if (btn && sel) btn.style.display = isCustomBoardValue(sel.value) ? 'inline-flex' : 'none';
+}
+
+function renderBoardOptions(preferredValue = null) {
+  const sel = document.getElementById('cfg-board-select');
+  const prev = preferredValue != null ? preferredValue : sel.value;
+  sel.innerHTML = '';
+
+  if (appState.boards.length === 0 && appState.customBoards.length === 0) {
+    sel.innerHTML = '<option value="">No boards found</option>';
+    updateCustomBoardDeleteBtn();
+    return null;
+  }
+
+  if (appState.boards.length > 0) {
+    const grp = document.createElement('optgroup');
+    grp.label = 'Built-in Boards';
     for (const b of appState.boards) {
       const opt = document.createElement('option');
       opt.value = b.id;
       opt.textContent = `${b.name} (${(b.chip || '').toUpperCase()} • ${b.peripheral_count ?? 0} peripherals)`;
-      sel.appendChild(opt);
+      grp.appendChild(opt);
     }
+    sel.appendChild(grp);
+  }
 
-    const pick = (prev && appState.boards.some((b) => b.id === prev)) ? prev : appState.boards[0].id;
-    sel.value = pick;
-    await loadBoardDetail(pick);
+  if (appState.customBoards.length > 0) {
+    const grp = document.createElement('optgroup');
+    grp.label = 'Custom Boards (Browser localStorage)';
+    for (const b of appState.customBoards) {
+      const opt = document.createElement('option');
+      opt.value = `custom:${b.id}`;
+      const chipLabel = b.chip ? `${String(b.chip).toUpperCase()}` : 'CUSTOM';
+      const pCount = b.peripheral_count != null ? ` • ${b.peripheral_count} peripherals` : '';
+      opt.textContent = `${b.name || b.id} (${chipLabel}${pCount})`;
+      grp.appendChild(opt);
+    }
+    sel.appendChild(grp);
+  }
+
+  const allVals = new Set([
+    ...appState.boards.map((b) => b.id),
+    ...appState.customBoards.map((b) => `custom:${b.id}`),
+  ]);
+  const pick = (prev && allVals.has(prev))
+    ? prev
+    : (appState.boards[0] ? appState.boards[0].id : `custom:${appState.customBoards[0].id}`);
+  sel.value = pick;
+  updateCustomBoardDeleteBtn();
+  return pick;
+}
+
+async function loadBoards(preferredValue = null) {
+  appState.customBoards = loadCustomBoardsFromStorage();
+  try {
+    const data = await apiJson('/api/boards');
+    appState.boards = Array.isArray(data.boards) ? data.boards : [];
+    document.getElementById('cfg-boards-dir').textContent = data.boards_dir || '';
+    const pick = renderBoardOptions(preferredValue);
+    if (pick) await loadBoardDetail(pick);
   } catch (err) {
+    const pick = renderBoardOptions(preferredValue);
+    if (pick && isCustomBoardValue(pick)) await loadBoardDetail(pick);
     toast(`Failed to load boards: ${err.message}`, 'err');
   }
 }
 
 async function loadBoardDetail(boardId) {
+  updateCustomBoardDeleteBtn();
   if (!boardId) return;
+  if (isCustomBoardValue(boardId)) {
+    const cid = boardId.slice('custom:'.length);
+    const entry = appState.customBoards.find((b) => b.id === cid);
+    if (!entry) return;
+    appState.loadedBoardId = boardId;
+    appState.loadedBoardToml = entry.toml || '';
+    document.getElementById('cfg-board-toml').value = appState.loadedBoardToml;
+    document.getElementById('cfg-save-name').value = entry.id.endsWith('.toml') ? entry.id : `${entry.id}.toml`;
+    document.getElementById('cfg-validate-result').style.display = 'none';
+    document.getElementById('board-src-custom').checked = true;
+
+    const meta = document.getElementById('cfg-board-meta');
+    const pills = ['<span class="badge warn">LOCALSTORAGE</span>'];
+    if (entry.chip) pills.push(`<span class="badge info">${escHtml(String(entry.chip).toUpperCase())}</span>`);
+    if (entry.manufacturer) pills.push(`<span class="badge">${escHtml(entry.manufacturer)}</span>`);
+    if (entry.peripheral_count != null) pills.push(`<span class="badge">${entry.peripheral_count} peripherals</span>`);
+    pills.push(`<span class="badge mono">${escHtml(entry.id)}</span>`);
+    meta.innerHTML = pills.join('');
+    return;
+  }
+
   try {
     const data = await apiJson(`/api/boards/${encodeURIComponent(boardId)}`);
     appState.loadedBoardId = boardId;
     appState.loadedBoardToml = data.toml || '';
     document.getElementById('cfg-board-toml').value = appState.loadedBoardToml;
     document.getElementById('cfg-validate-result').style.display = 'none';
+    document.getElementById('board-src-builtin').checked = true;
 
     const meta = document.getElementById('cfg-board-meta');
     const pills = [];
@@ -2737,25 +3065,44 @@ async function validateBoardToml() {
 
 async function saveBoardToml() {
   const toml_content = document.getElementById('cfg-board-toml').value;
-  const save_name = document.getElementById('cfg-save-name').value.trim();
-  if (!save_name) {
-    toast('Enter a filename to save (e.g. my-board.toml)', 'err');
+  const rawName = document.getElementById('cfg-save-name').value.trim();
+  if (!rawName) {
+    toast('Enter a custom board name (e.g. my-board.toml)', 'err');
     return;
   }
+  const id = rawName.replace(/\.toml$/i, '').replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'custom-board';
   const box = document.getElementById('cfg-validate-result');
   box.style.display = 'block';
   box.className = 'banner info';
-  box.textContent = 'Validating and saving TOML...';
+  box.textContent = 'Validating TOML before saving to browser localStorage...';
   try {
     const res = await apiJson('/api/boards/validate', {
       method: 'POST',
-      body: JSON.stringify({ toml_content, save_name }),
+      body: JSON.stringify({ toml_content }),
     });
     if (res.valid) {
+      const boardMeta = (res.board && typeof res.board === 'object') ? res.board : {};
+      const summaryMeta = (res.summary && typeof res.summary === 'object') ? res.summary : {};
+      const entry = {
+        id,
+        name: boardMeta.name || summaryMeta.name || id,
+        manufacturer: boardMeta.manufacturer || summaryMeta.manufacturer || '',
+        chip: (boardMeta.soc && boardMeta.soc.chip) || boardMeta.chip || summaryMeta.chip || '',
+        peripheral_count: Array.isArray(boardMeta.peripherals)
+          ? boardMeta.peripherals.length
+          : (summaryMeta.peripheral_count != null ? summaryMeta.peripheral_count : undefined),
+        toml: toml_content,
+        saved_at: new Date().toISOString(),
+      };
+      const existing = loadCustomBoardsFromStorage().filter((b) => b.id !== id);
+      existing.push(entry);
+      saveCustomBoardsToStorage(existing);
+
       box.className = 'banner ok';
-      box.innerHTML = `<strong>✓ Saved Board TOML</strong><span class="mono" style="font-size:11.5px">${escHtml(res.saved_path || save_name)}</span>`;
-      toast(`Saved ${save_name}`, 'ok');
-      await loadBoards();
+      box.innerHTML = `<strong>✓ Saved Custom Board to localStorage</strong><span class="mono" style="font-size:11.5px">${escHtml(CUSTOM_BOARDS_KEY)} → ${escHtml(id)}</span>`;
+      toast(`Saved custom board "${entry.name}" to browser localStorage`, 'ok');
+      const pick = renderBoardOptions(`custom:${id}`);
+      if (pick) await loadBoardDetail(pick);
     } else {
       box.className = 'banner err';
       box.innerHTML = `<strong>✗ Save Failed (Invalid TOML)</strong><span class="mono" style="font-size:11.5px">${escHtml(res.error || 'Invalid TOML')}</span>`;
@@ -2766,11 +3113,31 @@ async function saveBoardToml() {
   }
 }
 
-// ---- Uploads ----
+async function deleteCustomBoard() {
+  const sel = document.getElementById('cfg-board-select');
+  if (!sel || !isCustomBoardValue(sel.value)) return;
+  const cid = sel.value.slice('custom:'.length);
+  if (!confirm(`Delete custom board "${cid}" from browser localStorage?`)) return;
+  const next = loadCustomBoardsFromStorage().filter((b) => b.id !== cid);
+  saveCustomBoardsToStorage(next);
+  toast(`Deleted custom board "${cid}"`, 'ok');
+  const pick = renderBoardOptions(null);
+  if (pick) await loadBoardDetail(pick);
+}
+
+// ---- Uploads (via WebSocket RPC + chunked binary upload) ----
 async function loadUploads() {
+  if (!appState.wsConnected) return;
   try {
-    const data = await apiJson('/api/uploads');
+    const data = await wsCall('list_uploads');
     appState.uploads = Array.isArray(data.uploads) ? data.uploads : [];
+    const activeIds = new Set(appState.uploads.map((u) => u.id));
+    for (const k of Object.keys(appState.selectedArtifacts)) {
+      if (appState.selectedArtifacts[k] && !activeIds.has(appState.selectedArtifacts[k].id)) {
+        appState.selectedArtifacts[k] = null;
+      }
+    }
+    renderSelectedArtifacts();
     renderUploadsTable();
     refreshUploadDropdowns();
   } catch (err) {
@@ -2785,19 +3152,12 @@ async function uploadArtifactFile(file, kind) {
   statusEl.textContent = `Uploading ${file.name} (${fmtBytes(file.size)}) as ${kind}...`;
 
   try {
-    const url = `/api/uploads?filename=${encodeURIComponent(file.name)}&kind=${encodeURIComponent(kind)}`;
-    const buf = await file.arrayBuffer();
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: buf,
+    const data = await wsUploadFile(file, file.name, kind, (sent, total) => {
+      const pct = total > 0 ? Math.round((sent / total) * 100) : 100;
+      statusEl.textContent = `Streaming ${file.name}: ${fmtBytes(sent)} / ${fmtBytes(total)} (${pct}%)...`;
     });
-    const text = await res.text();
-    let data = {};
-    try { data = JSON.parse(text); } catch (_) { data = { error: text }; }
-    if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`);
 
-    statusEl.textContent = `Uploaded ${data.filename} (${fmtBytes(data.size_bytes)})`;
+    statusEl.textContent = `Uploaded ${data.filename} (${fmtBytes(data.size_bytes)}) — cached in browser memory for Tab 3 Web Serial & crash symbolization`;
     toast(`Uploaded ${data.filename}`, 'ok');
     await loadUploads();
     // Auto-select newly uploaded artifact for launch
@@ -2867,7 +3227,8 @@ function renderSelectedArtifacts() {
 
 async function deleteUpload(id) {
   try {
-    await apiJson(`/api/uploads/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    await wsCall('delete_upload', { upload_id: id });
+    appState.localArtifacts.delete(id);
     for (const k of Object.keys(appState.selectedArtifacts)) {
       if (appState.selectedArtifacts[k] && appState.selectedArtifacts[k].id === id) {
         appState.selectedArtifacts[k] = null;
@@ -2945,50 +3306,47 @@ async function launchEmulator() {
   const errBox = document.getElementById('launch-error');
   errBox.style.display = 'none';
 
-  const useCustom = document.getElementById('board-src-custom').checked;
   const boardId = document.getElementById('cfg-board-select').value;
+  const useCustom = document.getElementById('board-src-custom').checked || isCustomBoardValue(boardId);
   const boardToml = document.getElementById('cfg-board-toml').value;
 
-  const body = {};
+  const params = {};
   if (useCustom) {
     if (!boardToml.trim()) {
       errBox.textContent = 'Custom Board TOML is empty.';
       errBox.style.display = 'block';
       return;
     }
-    body.board_toml = boardToml;
+    params.board_toml = boardToml;
   } else {
     if (!boardId) {
       errBox.textContent = 'Please select a board first.';
       errBox.style.display = 'block';
       return;
     }
-    body.board = boardId;
+    params.board = boardId;
   }
 
-  if (appState.selectedArtifacts.firmware) body.firmware_upload_id = appState.selectedArtifacts.firmware.id;
-  if (appState.selectedArtifacts.elf) body.elf_upload_id = appState.selectedArtifacts.elf.id;
-  if (appState.selectedArtifacts.sd) body.sd_upload_id = appState.selectedArtifacts.sd.id;
-  if (appState.selectedArtifacts.efuse) body.efuse_upload_id = appState.selectedArtifacts.efuse.id;
-
-  const sessionId = document.getElementById('opt-session-id').value.trim();
-  if (sessionId) body.session_id = sessionId;
+  if (appState.selectedArtifacts.firmware) params.firmware_upload_id = appState.selectedArtifacts.firmware.id;
+  if (appState.selectedArtifacts.elf) params.elf_upload_id = appState.selectedArtifacts.elf.id;
+  if (appState.selectedArtifacts.sd) params.sd_upload_id = appState.selectedArtifacts.sd.id;
+  if (appState.selectedArtifacts.efuse) params.efuse_upload_id = appState.selectedArtifacts.efuse.id;
 
   const gdbPortStr = document.getElementById('opt-gdb-port').value.trim();
-  if (gdbPortStr) body.gdb_port = parseInt(gdbPortStr, 10);
-  if (document.getElementById('opt-gdb-halt').checked) body.gdb_halt = true;
+  if (gdbPortStr) params.gdb_port = parseInt(gdbPortStr, 10);
+  if (document.getElementById('opt-gdb-halt').checked) params.gdb_halt = true;
 
   const net = document.getElementById('opt-net').value;
-  if (net) body.net = net;
+  if (net) params.net = net;
 
   const wifiSsid = document.getElementById('opt-wifi-ssid').value.trim();
-  if (wifiSsid) body.wifi_ssid = wifiSsid;
+  if (wifiSsid) params.wifi_ssid = wifiSsid;
   const wifiPass = document.getElementById('opt-wifi-pass').value;
-  if (wifiPass) body.wifi_password = wifiPass;
+  if (wifiPass) params.wifi_password = wifiPass;
 
   const extraArgsStr = document.getElementById('opt-extra-args').value.trim();
   if (extraArgsStr) {
-    body.extra_args = extraArgsStr.split(/\s+/).filter(Boolean);
+    params.extra_args = extraArgsStr.split(/\s+/).filter(Boolean);
   }
 
   const btn = document.getElementById('btn-launch-emu');
@@ -2997,12 +3355,14 @@ async function launchEmulator() {
   btn.textContent = 'Launching...';
 
   try {
-    const res = await apiJson('/api/sessions', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    });
+    const res = await wsCall('start', params, 120000);
     toast(`Launched session ${res.session_id}`, 'ok');
-    await refreshSessions(res.session_id);
+    setActiveSession(res.session_id, {
+      fetchState: true,
+      refreshSd: true,
+      boardName: res.board || (useCustom ? 'Custom Board' : boardId),
+      chip: res.chip || null,
+    });
     switchTab('emulator');
   } catch (err) {
     errBox.textContent = `Launch failed: ${err.message}`;
@@ -3157,10 +3517,20 @@ async function loadSelectedHwFirmwareBytes() {
   if (isServer) {
     const id = document.getElementById('hw-server-fw-select').value;
     if (!id) throw new Error('Select an uploaded firmware image first.');
-    appendHwFlashLog(`Downloading firmware ${id} from server...`);
-    const resp = await fetch(`/api/uploads/${encodeURIComponent(id)}`);
-    if (!resp.ok) throw new Error(`Failed to fetch uploaded firmware (${resp.status})`);
-    return new Uint8Array(await resp.arrayBuffer());
+    const local = appState.localArtifacts.get(id);
+    if (!local) {
+      throw new Error('Firmware bytes are not cached in this browser tab. Re-upload it in Configure & Launch or switch to Local Browser File.');
+    }
+    if (local.bytes) {
+      appendHwFlashLog(`Reading firmware "${local.filename}" directly from browser memory (${fmtBytes(local.bytes.length)})...`);
+      return local.bytes;
+    }
+    if (local.file) {
+      const bytes = new Uint8Array(await local.file.arrayBuffer());
+      local.bytes = bytes;
+      return bytes;
+    }
+    throw new Error('Firmware bytes unavailable in browser memory.');
   }
   if (!appState.hwLocalBytes) {
     throw new Error('Choose a local .bin or .hex firmware file first.');
@@ -3353,7 +3723,19 @@ async function hwAnalyzeCrash() {
 
   try {
     const body = { uart_lines: appState.hwSerialLines };
-    if (elfId) body.elf_upload_id = elfId;
+    if (elfId) {
+      const localElf = appState.localArtifacts.get(elfId);
+      if (!localElf) {
+        throw new Error('Selected .elf is not cached in this browser tab. Please re-upload it in Configure & Launch.');
+      }
+      const elfBytes = localElf.bytes || (localElf.file ? new Uint8Array(await localElf.file.arrayBuffer()) : null);
+      if (!elfBytes) {
+        throw new Error('Unable to read .elf bytes from browser memory.');
+      }
+      localElf.bytes = elfBytes;
+      box.textContent = `Encoding ${localElf.filename} (${fmtBytes(elfBytes.length)}) and symbolizing crash...`;
+      body.elf_base64 = encodeBytesBase64(elfBytes);
+    }
     const res = await apiJson('/api/crash/analyze', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -3670,10 +4052,7 @@ async function cfgCreateEmptySd() {
   const status = document.getElementById('cfg-sd-status');
   status.textContent = 'Creating empty 64MB FAT32 SD image...';
   try {
-    const img = await apiJson('/api/sd/images', {
-      method: 'POST',
-      body: JSON.stringify({ name: 'sdcard-64mb.img', size_mb: 64 }),
-    });
+    const img = await wsCall('sd_create', { name: 'sdcard-64mb.img', size_mb: 64 });
     await loadUploads();
     selectArtifact('sd', img.id);
     status.textContent = `Created & selected ${img.filename} (${fmtBytes(img.size_bytes)}).`;
@@ -3712,17 +4091,11 @@ async function cfgUseLocalFolderAsSd() {
     progBar.style.width = '5%';
     status.textContent = `Creating ${sizeMb}MB FAT32 image (${imgName}) for ${files.length} file(s)...`;
 
-    const img = await apiJson('/api/sd/images', {
-      method: 'POST',
-      body: JSON.stringify({ name: imgName, size_mb: sizeMb }),
-    });
+    const img = await wsCall('sd_create', { name: imgName, size_mb: sizeMb });
 
     // Create directories first
     for (const d of dirs) {
-      await apiJson(`/api/sd/images/${encodeURIComponent(img.id)}/mkdir`, {
-        method: 'POST',
-        body: JSON.stringify({ path: d }),
-      });
+      await wsCall('sd_mkdir', { upload_id: img.id, path: d });
     }
 
     // Upload all files
@@ -3731,13 +4104,12 @@ async function cfgUseLocalFolderAsSd() {
       const pct = Math.round(10 + ((i + 1) / Math.max(1, files.length)) * 90);
       progBar.style.width = `${pct}%`;
       status.textContent = `Packing ${i + 1}/${files.length}: ${f.path}`;
-      const buf = await f.file.arrayBuffer();
-      const res = await fetch(`/api/sd/images/${encodeURIComponent(img.id)}/file?path=${encodeURIComponent(f.path)}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: buf,
-      });
-      if (!res.ok) throw new Error(`Failed uploading ${f.path} (${res.status})`);
+      const bytes = new Uint8Array(await f.file.arrayBuffer());
+      await wsCall('sd_write', {
+        upload_id: img.id,
+        path: f.path,
+        data_base64: encodeBytesBase64(bytes),
+      }, 120000);
     }
 
     progBar.style.width = '100%';
@@ -3783,7 +4155,7 @@ async function cfgSdRefresh() {
     cfgSdRefresh();
   });
   try {
-    const data = await apiJson(`/api/sd/images/${encodeURIComponent(sd.id)}/files?path=${encodeURIComponent(appState.cfgSdPath)}&recursive=false`);
+    const data = await wsCall('sd_list', { upload_id: sd.id, path: appState.cfgSdPath, recursive: false });
     const entries = Array.isArray(data.entries) ? data.entries : [];
     entries.sort((a, b) => (b.is_dir - a.is_dir) || a.name.localeCompare(b.name));
     if (entries.length === 0) {
@@ -3837,20 +4209,18 @@ async function cfgSdPreviewFile(fullPath, name) {
   const sd = appState.selectedArtifacts.sd;
   if (!sd) return;
   try {
-    const resp = await fetch(`/api/sd/images/${encodeURIComponent(sd.id)}/file?path=${encodeURIComponent(fullPath)}`);
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const bytes = new Uint8Array(await resp.arrayBuffer());
+    const res = await wsCall('sd_read', { upload_id: sd.id, path: fullPath });
+    const bytes = decodeBase64Bytes(res.data_base64);
     openFileModal({
       title: `SD Image: ${fullPath}`,
       filename: name,
       bytes,
       onSave: async (newBytes) => {
-        const r = await fetch(`/api/sd/images/${encodeURIComponent(sd.id)}/file?path=${encodeURIComponent(fullPath)}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/octet-stream' },
-          body: newBytes,
-        });
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        await wsCall('sd_write', {
+          upload_id: sd.id,
+          path: fullPath,
+          data_base64: encodeBytesBase64(newBytes),
+        }, 120000);
         await cfgSdRefresh();
       },
     });
@@ -3863,9 +4233,8 @@ async function cfgSdDownloadFile(fullPath, name) {
   const sd = appState.selectedArtifacts.sd;
   if (!sd) return;
   try {
-    const resp = await fetch(`/api/sd/images/${encodeURIComponent(sd.id)}/file?path=${encodeURIComponent(fullPath)}`);
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    triggerBytesDownload(new Uint8Array(await resp.arrayBuffer()), name);
+    const res = await wsCall('sd_read', { upload_id: sd.id, path: fullPath });
+    triggerBytesDownload(decodeBase64Bytes(res.data_base64), name);
   } catch (err) {
     toast(`Download failed: ${err.message}`, 'err');
   }
@@ -3877,10 +4246,7 @@ async function cfgSdNewFolder() {
   const name = prompt('New folder name:');
   if (!name || !name.trim()) return;
   try {
-    await apiJson(`/api/sd/images/${encodeURIComponent(sd.id)}/mkdir`, {
-      method: 'POST',
-      body: JSON.stringify({ path: joinSdPath(appState.cfgSdPath, name.trim()) }),
-    });
+    await wsCall('sd_mkdir', { upload_id: sd.id, path: joinSdPath(appState.cfgSdPath, name.trim()) });
     await cfgSdRefresh();
   } catch (err) {
     toast(`mkdir failed: ${err.message}`, 'err');
@@ -3895,12 +4261,12 @@ async function cfgSdUploadFiles(input) {
   try {
     for (const file of files) {
       const target = joinSdPath(appState.cfgSdPath, file.name);
-      const res = await fetch(`/api/sd/images/${encodeURIComponent(sd.id)}/file?path=${encodeURIComponent(target)}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: await file.arrayBuffer(),
-      });
-      if (!res.ok) throw new Error(`Upload ${file.name} failed (${res.status})`);
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      await wsCall('sd_write', {
+        upload_id: sd.id,
+        path: target,
+        data_base64: encodeBytesBase64(bytes),
+      }, 120000);
     }
     toast(`Uploaded ${files.length} file(s) to SD image`, 'ok');
     await cfgSdRefresh();
@@ -3913,7 +4279,7 @@ async function cfgSdDelete(fullPath, name) {
   const sd = appState.selectedArtifacts.sd;
   if (!sd || !confirm(`Delete "${name}" from SD image?`)) return;
   try {
-    await apiJson(`/api/sd/images/${encodeURIComponent(sd.id)}/file?path=${encodeURIComponent(fullPath)}`, { method: 'DELETE' });
+    await wsCall('sd_delete', { upload_id: sd.id, path: fullPath });
     await cfgSdRefresh();
   } catch (err) {
     toast(`Delete failed: ${err.message}`, 'err');
@@ -3939,14 +4305,10 @@ function resetEmuSdUi() {
 }
 
 async function emuSdCreateAndAttach() {
-  const id = appState.activeSessionId;
-  if (!id) return;
+  if (!appState.activeSessionId) return;
   try {
-    const res = await apiJson(`/api/sessions/${encodeURIComponent(id)}/sd/attach`, {
-      method: 'POST',
-      body: JSON.stringify({ create_size_mb: 64 }),
-    });
-    toast(`Created & attached virtual SD (${res.sd_image || '64MB FAT32'})`, 'ok');
+    const res = await wsCall('sd_attach', { create_size_mb: 64 });
+    toast(`Created & attached virtual SD (${res.sd_image || res.sd_upload_id || '64MB FAT32'})`, 'ok');
     await loadUploads();
     appState.emuSdPath = '/';
     await emuSdRefresh();
@@ -3956,17 +4318,13 @@ async function emuSdCreateAndAttach() {
 }
 
 async function emuSdAttachSelected() {
-  const id = appState.activeSessionId;
   const upload_id = document.getElementById('emu-sd-attach-select').value;
-  if (!id || !upload_id) {
+  if (!appState.activeSessionId || !upload_id) {
     toast('Select an uploaded SD image first', 'err');
     return;
   }
   try {
-    const res = await apiJson(`/api/sessions/${encodeURIComponent(id)}/sd/attach`, {
-      method: 'POST',
-      body: JSON.stringify({ upload_id }),
-    });
+    const res = await wsCall('sd_attach', { upload_id });
     toast(`Attached SD image: ${res.sd_image || upload_id}`, 'ok');
     appState.emuSdPath = '/';
     await emuSdRefresh();
@@ -3993,9 +4351,9 @@ async function emuSdRefresh() {
   });
 
   try {
-    const data = await apiJson(`/api/sessions/${encodeURIComponent(id)}/sd/files?path=${encodeURIComponent(appState.emuSdPath)}&recursive=false`);
+    const data = await wsCall('sd_list', { path: appState.emuSdPath, recursive: false });
     appState.emuSdAttached = !!data.attached;
-    appState.emuSdImageName = data.sd_image || null;
+    appState.emuSdImageName = data.sd_image || data.sd_upload_id || null;
 
     if (!data.attached) {
       badge.textContent = 'NO SD ATTACHED';
@@ -4004,7 +4362,7 @@ async function emuSdRefresh() {
       return;
     }
 
-    const shortName = String(data.sd_image || 'sdcard.img').split('/').pop();
+    const shortName = String(data.sd_image || data.sd_upload_id || 'sdcard.img').split('/').pop();
     badge.textContent = `ATTACHED: ${shortName}`;
     badge.className = 'badge live';
 
@@ -4062,24 +4420,21 @@ async function emuSdRefresh() {
 }
 
 async function emuSdPreviewFile(fullPath, name) {
-  const id = appState.activeSessionId;
-  if (!id) return;
+  if (!appState.activeSessionId) return;
   try {
-    const resp = await fetch(`/api/sessions/${encodeURIComponent(id)}/sd/file?path=${encodeURIComponent(fullPath)}`);
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const bytes = new Uint8Array(await resp.arrayBuffer());
+    const res = await wsCall('sd_read', { path: fullPath });
+    const bytes = decodeBase64Bytes(res.data_base64);
     const remount = document.getElementById('emu-sd-remount-cb').checked;
     openFileModal({
       title: `Emulator SD: ${fullPath}`,
       filename: name,
       bytes,
       onSave: async (newBytes) => {
-        const r = await fetch(`/api/sessions/${encodeURIComponent(id)}/sd/file?path=${encodeURIComponent(fullPath)}&remount=${remount}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/octet-stream' },
-          body: newBytes,
-        });
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        await wsCall('sd_write', {
+          path: fullPath,
+          data_base64: encodeBytesBase64(newBytes),
+          remount,
+        }, 120000);
         await emuSdRefresh();
       },
     });
@@ -4089,28 +4444,22 @@ async function emuSdPreviewFile(fullPath, name) {
 }
 
 async function emuSdDownloadFile(fullPath, name) {
-  const id = appState.activeSessionId;
-  if (!id) return;
+  if (!appState.activeSessionId) return;
   try {
-    const resp = await fetch(`/api/sessions/${encodeURIComponent(id)}/sd/file?path=${encodeURIComponent(fullPath)}`);
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    triggerBytesDownload(new Uint8Array(await resp.arrayBuffer()), name);
+    const res = await wsCall('sd_read', { path: fullPath });
+    triggerBytesDownload(decodeBase64Bytes(res.data_base64), name);
   } catch (err) {
     toast(`Download failed: ${err.message}`, 'err');
   }
 }
 
 async function emuSdNewFolder() {
-  const id = appState.activeSessionId;
-  if (!id) return;
+  if (!appState.activeSessionId) return;
   const name = prompt('New folder name on Emulator SD:');
   if (!name || !name.trim()) return;
   const remount = document.getElementById('emu-sd-remount-cb').checked;
   try {
-    await apiJson(`/api/sessions/${encodeURIComponent(id)}/sd/mkdir`, {
-      method: 'POST',
-      body: JSON.stringify({ path: joinSdPath(appState.emuSdPath, name.trim()), remount }),
-    });
+    await wsCall('sd_mkdir', { path: joinSdPath(appState.emuSdPath, name.trim()), remount });
     await emuSdRefresh();
   } catch (err) {
     toast(`New folder failed: ${err.message}`, 'err');
@@ -4118,22 +4467,21 @@ async function emuSdNewFolder() {
 }
 
 async function emuSdUploadFiles(input) {
-  const id = appState.activeSessionId;
   const files = Array.from(input.files || []);
   input.value = '';
-  if (!id || files.length === 0) return;
+  if (!appState.activeSessionId || files.length === 0) return;
   const autoRemount = document.getElementById('emu-sd-remount-cb').checked;
   try {
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
       const target = joinSdPath(appState.emuSdPath, file.name);
       const isLast = (i === files.length - 1);
-      const res = await fetch(`/api/sessions/${encodeURIComponent(id)}/sd/file?path=${encodeURIComponent(target)}&remount=${autoRemount && isLast}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: await file.arrayBuffer(),
-      });
-      if (!res.ok) throw new Error(`Upload ${file.name} failed (${res.status})`);
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      await wsCall('sd_write', {
+        path: target,
+        data_base64: encodeBytesBase64(bytes),
+        remount: autoRemount && isLast,
+      }, 120000);
     }
     toast(`Uploaded ${files.length} file(s) to Emulator SD`, 'ok');
     await emuSdRefresh();
@@ -4143,13 +4491,10 @@ async function emuSdUploadFiles(input) {
 }
 
 async function emuSdDelete(fullPath, name) {
-  const id = appState.activeSessionId;
-  if (!id || !confirm(`Delete "${name}" from Emulator SD?`)) return;
+  if (!appState.activeSessionId || !confirm(`Delete "${name}" from Emulator SD?`)) return;
   const remount = document.getElementById('emu-sd-remount-cb').checked;
   try {
-    await apiJson(`/api/sessions/${encodeURIComponent(id)}/sd/file?path=${encodeURIComponent(fullPath)}&remount=${remount}`, {
-      method: 'DELETE',
-    });
+    await wsCall('sd_delete', { path: fullPath, remount });
     await emuSdRefresh();
   } catch (err) {
     toast(`Delete failed: ${err.message}`, 'err');
@@ -4214,10 +4559,7 @@ async function emuPushFolderToSd(onlyFiles = null, silent = false) {
     }
 
     for (const d of dirs) {
-      await apiJson(`/api/sessions/${encodeURIComponent(id)}/sd/mkdir`, {
-        method: 'POST',
-        body: JSON.stringify({ path: d, remount: false }),
-      }).catch(() => {});
+      await wsCall('sd_mkdir', { path: d, remount: false }).catch(() => {});
     }
 
     for (let i = 0; i < files.length; i++) {
@@ -4227,20 +4569,17 @@ async function emuPushFolderToSd(onlyFiles = null, silent = false) {
         progBar.style.width = `${Math.round(10 + ((i + 1) / Math.max(1, files.length)) * 90)}%`;
         statusEl.textContent = `Pushing ${i + 1}/${files.length}: ${f.path}`;
       }
-      const res = await fetch(`/api/sessions/${encodeURIComponent(id)}/sd/file?path=${encodeURIComponent(f.path)}&remount=${isLast}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: await f.file.arrayBuffer(),
-      });
-      if (!res.ok) throw new Error(`Push failed for ${f.path} (${res.status})`);
+      const bytes = new Uint8Array(await f.file.arrayBuffer());
+      await wsCall('sd_write', {
+        path: f.path,
+        data_base64: encodeBytesBase64(bytes),
+        remount: isLast,
+      }, 120000);
     }
 
     if (files.length === 0) {
       // Ensure SD is attached/remounted even if folder only had empty subdirectories
-      await apiJson(`/api/sessions/${encodeURIComponent(id)}/sd/attach`, {
-        method: 'POST',
-        body: JSON.stringify({ create_size_mb: 64 }),
-      });
+      await wsCall('sd_attach', { create_size_mb: 64 });
     }
 
     statusEl.textContent = `Pushed ${files.length} file(s) at ${new Date().toLocaleTimeString()}`;
@@ -4268,7 +4607,7 @@ async function emuPullSdToFolder() {
     progBar.style.width = '5%';
     statusEl.textContent = 'Listing all files on Emulator SD...';
 
-    const data = await apiJson(`/api/sessions/${encodeURIComponent(id)}/sd/files?path=/&recursive=true`);
+    const data = await wsCall('sd_list', { path: '/', recursive: true });
     if (!data.attached) throw new Error('No SD card attached to this session.');
 
     const entries = Array.isArray(data.entries) ? data.entries : [];
@@ -4285,9 +4624,8 @@ async function emuPullSdToFolder() {
       const f = files[i];
       progBar.style.width = `${Math.round(10 + ((i + 1) / Math.max(1, files.length)) * 90)}%`;
       statusEl.textContent = `Pulling ${i + 1}/${files.length}: ${f.path}`;
-      const resp = await fetch(`/api/sessions/${encodeURIComponent(id)}/sd/file?path=${encodeURIComponent(f.path)}`);
-      if (!resp.ok) throw new Error(`Failed reading ${f.path} (${resp.status})`);
-      const bytes = new Uint8Array(await resp.arrayBuffer());
+      const res = await wsCall('sd_read', { path: f.path });
+      const bytes = decodeBase64Bytes(res.data_base64);
       await writeLocalFileAtPath(handle, f.path, bytes);
     }
 
@@ -4808,11 +5146,8 @@ async function hwSerialSdDelete(fullPath, name) {
 (async function boot() {
   initHardwareTab();
   initSdCardManagers();
-  await Promise.all([
-    loadBoards(),
-    loadUploads(),
-    refreshSessions(),
-  ]);
+  connectSessionWs();
+  await loadBoards();
 })();
 </script>
 </body>

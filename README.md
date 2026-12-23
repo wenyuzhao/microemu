@@ -28,7 +28,7 @@ microemu
 │   ├── microemu-peripherals       # Reusable protocol-accurate IC models (displays, touch, PMICs, IOEs, sensors, audio, LoRa, NFC, IR, servos, camera)
 │   ├── microemu-machine           # Machine orchestrator + Virtual Expander Pin Graph (M5PM1/M5IOE1/AW9523 -> downstream ICs) + ELF/DWARF crash symbolizer
 │   ├── microemu-ui                # Embedded single-session Web UI & reusable 60 FPS WebSocket streamer (`handle_ws`)
-│   ├── microemu-server               # Unified `microemu serve` backend: Web UI workbench, REST API, artifact uploads, pure-Rust FAT32 virtual SD card, MCP (HTTP/SSE/stdio), and Agent Skill (`SKILL.md`)
+│   ├── microemu-server               # Unified `microemu serve` backend: Web UI workbench, REST API, artifact uploads, pure-Rust FAT32 virtual SD card, MCP (HTTP/stdio), and Agent Skill (`SKILL.md`)
 │   └── microemu-cli               # CLI binary (`microemu`) & integration tests
 ```
 
@@ -73,23 +73,30 @@ microemu
 
 ## `microemu serve` & `microemu mcp`
 
-- **`microemu serve`** — Unified HTTP server exposing the **Web UI workbench**, **equivalent REST API**, and **HTTP MCP**:
+- **`microemu serve`** — Unified HTTP server exposing the **Web UI workbench**, **stateless REST API**, **connection-scoped WebSocket session**, and **HTTP MCP**:
   ```sh
-  microemu serve --bind 127.0.0.1:8090 --uploads-dir /tmp/microemu-uploads
+  # Default: ephemeral RAM storage (/dev/shm) cleaned up immediately on disconnect
+  microemu serve --bind 127.0.0.1:8090 --upload-storage ram
+
+  # Optional: disk-backed ephemeral workspaces
+  microemu serve --bind 127.0.0.1:8090 --upload-storage disk --uploads-dir /tmp/microemu-uploads
   ```
   - Web UI workbench: `http://127.0.0.1:8090/`
-  - REST API: `http://127.0.0.1:8090/api` (`/api/boards`, `/api/cpus`, `/api/uploads`, `/api/sd/images`, `/api/sessions/{id}/...`, `/api/crash/analyze`, `/api/skill`)
-  - Streamable HTTP MCP: `http://127.0.0.1:8090/mcp` (legacy SSE at `/sse` + `/messages`, health at `/health`, skill at `/skill`)
+  - Stateless REST API: `http://127.0.0.1:8090/api` (`/api/boards`, `/api/boards/{board}`, `/api/boards/validate`, `/api/cpus`, `/api/crash/analyze`, `/api/skill`)
+  - Connection-scoped WebSocket session: `ws://127.0.0.1:8090/api/session/ws` — owns all firmware/ELF/eFuse uploads, virtual FAT32 SD card images, and the active `esp-emu` instance; disconnecting immediately stops the emulator and deletes all associated files (RAM or disk).
+  - Streamable HTTP MCP: `http://127.0.0.1:8090/mcp` — each initialized `Mcp-Session-Id` gets its own isolated ephemeral workspace; `DELETE /mcp` and server shutdown stop all sessions and delete all files (health at `/health`, skill at `/skill`).
 
 - **`microemu mcp`** — Pure [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server + Agent Skill (`SKILL.md`) **without Web UI or REST API**:
+  - Supports `--upload-storage <ram|disk>` (default `ram`) and optional `--uploads-dir <PATH>` for `disk` mode.
+  - Cleans up all running sessions and ephemeral files on `stdio` EOF / Ctrl-C, HTTP `DELETE /mcp`, or server shutdown.
   - **Local `stdio` transport (default, for Claude Desktop / Cursor / Windsurf / CLI MCP clients):**
     ```sh
     microemu mcp
-    # or explicitly: microemu mcp --transport stdio
+    # or explicitly: microemu mcp --transport stdio --upload-storage ram
     ```
-  - **MCP-only HTTP transport (Streamable HTTP `/mcp` + legacy SSE `/sse`, no `/` Web UI or `/api/*`):**
+  - **MCP-only HTTP transport (Streamable HTTP `/mcp`, no `/` Web UI or `/api/*`):**
     ```sh
-    microemu mcp --transport http --bind 127.0.0.1:8090
+    microemu mcp --transport http --bind 127.0.0.1:8090 --upload-storage ram
     ```
   - **Print or export the shipped Agent Skill (`SKILL.md`):**
     ```sh

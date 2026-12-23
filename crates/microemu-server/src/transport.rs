@@ -1,25 +1,20 @@
 use crate::protocol::{McpServer, contains_initialize_request};
 use crate::skill::SKILL_MD;
 use anyhow::Result;
-use axum::extract::{Query, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
-use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use futures_util::stream::{self, Stream};
-use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
-use std::convert::Infallible;
-use std::pin::Pin;
+use std::collections::HashMap;
+use std::future::Future;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
-use std::task::{Context, Poll};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::Mutex as AsyncMutex;
 use tracing::info;
 
 const MCP_SESSION_ID_HEADER: &str = "mcp-session-id";
@@ -36,7 +31,7 @@ pub async fn serve_stdio(server: Arc<McpServer>) -> Result<()> {
 
 /// Generic newline-delimited JSON-RPC 2.0 stdio loop over any `AsyncRead` / `AsyncWrite`.
 /// Supports both single requests and JSON-RPC batch arrays, flushes every response line,
-/// and shuts down all running emulator sessions upon EOF.
+/// and shuts down all running emulator sessions + deletes ephemeral files upon EOF.
 pub async fn serve_stdio_io<R, W>(
     server: Arc<McpServer>,
     reader: R,
@@ -68,12 +63,11 @@ where
 }
 
 struct HttpState {
-    server: Arc<McpServer>,
+    base_server: Arc<McpServer>,
     mode: &'static str,
     mcp_path: String,
     session_counter: AtomicU64,
-    http_sessions: StdMutex<HashSet<String>>,
-    sse_senders: StdMutex<HashMap<String, mpsc::UnboundedSender<String>>>,
+    http_sessions: AsyncMutex<HashMap<String, Arc<McpServer>>>,
 }
 
 impl HttpState {
@@ -84,6 +78,17 @@ impl HttpState {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         format!("{prefix}-{seq}-{ts:x}")
+    }
+
+    async fn shutdown_all(&self) {
+        let sessions: Vec<Arc<McpServer>> = {
+            let mut guard = self.http_sessions.lock().await;
+            guard.drain().map(|(_, srv)| srv).collect()
+        };
+        for srv in sessions {
+            srv.shutdown().await;
+        }
+        self.base_server.shutdown().await;
     }
 }
 
@@ -103,51 +108,72 @@ fn build_mcp_router_inner(
     server: Arc<McpServer>,
     mcp_path: &str,
     mode: &'static str,
-) -> Router {
+) -> (Router, Arc<HttpState>) {
     let normalized_path = normalize_mcp_path(mcp_path);
     let state = Arc::new(HttpState {
-        server,
+        base_server: server,
         mode,
         mcp_path: normalized_path.clone(),
         session_counter: AtomicU64::new(0),
-        http_sessions: StdMutex::new(HashSet::new()),
-        sse_senders: StdMutex::new(HashMap::new()),
+        http_sessions: AsyncMutex::new(HashMap::new()),
     });
 
-    Router::new()
+    let router = Router::new()
         .route(
             &normalized_path,
-            post(mcp_http_post)
-                .get(mcp_http_get_sse)
-                .delete(mcp_http_delete),
+            post(mcp_http_post).delete(mcp_http_delete),
         )
-        .route("/sse", get(legacy_sse_connect))
-        .route("/messages", post(legacy_sse_messages))
         .route("/health", get(health_handler))
         .route("/skill", get(skill_handler))
         .route("/SKILL.md", get(skill_handler))
-        .with_state(state)
+        .with_state(Arc::clone(&state));
+    (router, state)
 }
 
 /// Build the MCP-only Axum router (NO Web UI and NO REST API):
-/// - Streamable HTTP MCP endpoint at `mcp_path` (`POST`, `GET`, `DELETE`)
-/// - Legacy HTTP+SSE compatibility (`GET /sse`, `POST /messages?sessionId=<id>`)
+/// - Streamable HTTP MCP endpoint at `mcp_path` (`POST`, `DELETE`)
 /// - Health check (`GET /health`)
 /// - Shipped Agent Skill (`GET /skill`, `GET /SKILL.md`)
 pub fn build_mcp_http_router(server: Arc<McpServer>, mcp_path: &str) -> Router {
-    build_mcp_router_inner(server, mcp_path, "mcp")
+    build_mcp_router_inner(server, mcp_path, "mcp").0
 }
 
 /// Build the unified `serve` Axum router serving:
 /// - Embedded Web UI workbench (`GET /`, `GET /static/esp_flasher.js`)
-/// - Full REST API, artifact uploads, virtual FAT32 SD card endpoints, crash analyzer & per-session WebSockets (`/api/...`)
-/// - Streamable HTTP MCP endpoint at `mcp_path` (`POST`, `GET`, `DELETE`)
-/// - Legacy HTTP+SSE compatibility (`GET /sse`, `POST /messages?sessionId=<id>`)
+/// - Stateless board/CPU/crash endpoints and connection-scoped WebSocket (`GET /api/session/ws`)
+/// - Streamable HTTP MCP endpoint at `mcp_path` (`POST`, `DELETE`)
 /// - Health check (`GET /health`)
 /// - Shipped Agent Skill (`GET /skill`, `GET /SKILL.md`, `GET /api/skill`)
 pub fn build_http_router(server: Arc<McpServer>, mcp_path: &str) -> Router {
     let rest_router = crate::rest::build_rest_router(Arc::clone(&server));
-    build_mcp_router_inner(server, mcp_path, "serve").merge(rest_router)
+    build_mcp_router_inner(server, mcp_path, "serve")
+        .0
+        .merge(rest_router)
+}
+
+/// Serve the MCP-only HTTP router on an already-bound `TcpListener` with graceful shutdown.
+/// Drains and shuts down all active HTTP MCP sessions and `server` before returning.
+pub async fn serve_mcp_http_on_listener_with_shutdown<F>(
+    listener: TcpListener,
+    server: Arc<McpServer>,
+    mcp_path: &str,
+    shutdown: F,
+) -> Result<()>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let normalized = normalize_mcp_path(mcp_path);
+    let (app, state) = build_mcp_router_inner(server, &normalized, "mcp");
+    if let Ok(addr) = listener.local_addr() {
+        info!("microemu MCP server listening (HTTP, MCP-only):");
+        info!("  MCP:    http://{addr}{normalized} (skill: /skill, health: /health)");
+    }
+    let res = axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown)
+        .await;
+    state.shutdown_all().await;
+    res?;
+    Ok(())
 }
 
 /// Serve the MCP-only HTTP router (no Web UI / REST API) on an already-bound `TcpListener`.
@@ -156,14 +182,22 @@ pub async fn serve_mcp_http_on_listener(
     server: Arc<McpServer>,
     mcp_path: &str,
 ) -> Result<()> {
-    let normalized = normalize_mcp_path(mcp_path);
-    let app = build_mcp_http_router(server, &normalized);
-    if let Ok(addr) = listener.local_addr() {
-        info!("microemu MCP server listening (HTTP, MCP-only):");
-        info!("  MCP:    http://{addr}{normalized} (legacy SSE: /sse, skill: /skill, health: /health)");
-    }
-    axum::serve(listener, app).await?;
-    Ok(())
+    serve_mcp_http_on_listener_with_shutdown(listener, server, mcp_path, std::future::pending())
+        .await
+}
+
+/// Bind `bind_addr` and serve the MCP-only HTTP router with graceful shutdown.
+pub async fn serve_mcp_http_with_shutdown<F>(
+    bind_addr: &str,
+    server: Arc<McpServer>,
+    mcp_path: &str,
+    shutdown: F,
+) -> Result<()>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let listener = TcpListener::bind(bind_addr).await?;
+    serve_mcp_http_on_listener_with_shutdown(listener, server, mcp_path, shutdown).await
 }
 
 /// Bind `bind_addr` and serve the MCP-only HTTP router (no Web UI / REST API).
@@ -176,22 +210,57 @@ pub async fn serve_mcp_http(
     serve_mcp_http_on_listener(listener, server, mcp_path).await
 }
 
+/// Serve the unified Web UI + stateless REST API + WS session + MCP HTTP router
+/// on an already-bound `TcpListener` with graceful shutdown.
+/// Drains and shuts down all active HTTP MCP sessions and `server` before returning.
+pub async fn serve_http_on_listener_with_shutdown<F>(
+    listener: TcpListener,
+    server: Arc<McpServer>,
+    mcp_path: &str,
+    shutdown: F,
+) -> Result<()>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let normalized = normalize_mcp_path(mcp_path);
+    let rest_router = crate::rest::build_rest_router(Arc::clone(&server));
+    let (mcp_router, state) = build_mcp_router_inner(server, &normalized, "serve");
+    let app = mcp_router.merge(rest_router);
+    if let Ok(addr) = listener.local_addr() {
+        info!("microemu server listening:");
+        info!("  Web UI:   http://{addr}/");
+        info!("  REST API: http://{addr}/api (ws: /api/session/ws)");
+        info!("  MCP:      http://{addr}{normalized} (skill: /skill)");
+    }
+    let res = axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown)
+        .await;
+    state.shutdown_all().await;
+    res?;
+    Ok(())
+}
+
 /// Serve the unified Web UI + REST API + MCP HTTP router on an already-bound `TcpListener`.
 pub async fn serve_http_on_listener(
     listener: TcpListener,
     server: Arc<McpServer>,
     mcp_path: &str,
 ) -> Result<()> {
-    let normalized = normalize_mcp_path(mcp_path);
-    let app = build_http_router(server, &normalized);
-    if let Ok(addr) = listener.local_addr() {
-        info!("microemu server listening:");
-        info!("  Web UI:   http://{addr}/");
-        info!("  REST API: http://{addr}/api");
-        info!("  MCP:      http://{addr}{normalized} (legacy SSE: /sse, skill: /skill)");
-    }
-    axum::serve(listener, app).await?;
-    Ok(())
+    serve_http_on_listener_with_shutdown(listener, server, mcp_path, std::future::pending()).await
+}
+
+/// Bind `bind_addr` and serve the unified HTTP router with graceful shutdown.
+pub async fn serve_http_with_shutdown<F>(
+    bind_addr: &str,
+    server: Arc<McpServer>,
+    mcp_path: &str,
+    shutdown: F,
+) -> Result<()>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let listener = TcpListener::bind(bind_addr).await?;
+    serve_http_on_listener_with_shutdown(listener, server, mcp_path, shutdown).await
 }
 
 /// Bind `bind_addr` and serve the unified Web UI + REST API + MCP HTTP router.
@@ -230,12 +299,19 @@ async fn mcp_http_post(
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
 
-    let session_id = if contains_initialize_request(&parsed) {
+    let (session_id, target_server) = if contains_initialize_request(&parsed) {
         let sid = state.next_id("mcp");
-        state.http_sessions.lock().unwrap().insert(sid.clone());
-        Some(sid)
+        let base_config = state.base_server.sessions().config().clone();
+        let session_server = Arc::new(McpServer::new(base_config));
+        state
+            .http_sessions
+            .lock()
+            .await
+            .insert(sid.clone(), Arc::clone(&session_server));
+        (Some(sid), session_server)
     } else if let Some(sid) = incoming_session {
-        if !state.http_sessions.lock().unwrap().contains(&sid) {
+        let found = state.http_sessions.lock().await.get(&sid).cloned();
+        let Some(session_server) = found else {
             let req_id = parsed
                 .as_object()
                 .and_then(|o| o.get("id"))
@@ -253,13 +329,13 @@ async fn mcp_http_post(
                 })),
             )
                 .into_response();
-        }
-        Some(sid)
+        };
+        (Some(sid), session_server)
     } else {
-        None
+        (None, Arc::clone(&state.base_server))
     };
 
-    let reply = state.server.handle_value(parsed).await;
+    let reply = target_server.handle_value(parsed).await;
 
     let mut resp_headers = HeaderMap::new();
     if let Some(ref sid) = session_id
@@ -274,17 +350,6 @@ async fn mcp_http_post(
     }
 }
 
-async fn mcp_http_get_sse(
-    State(_state): State<Arc<HttpState>>,
-) -> Sse<impl Stream<Item = std::result::Result<Event, Infallible>>> {
-    let stream = stream::pending::<std::result::Result<Event, Infallible>>();
-    Sse::new(stream).keep_alive(
-        KeepAlive::new()
-            .interval(Duration::from_secs(15))
-            .text("keepalive"),
-    )
-}
-
 async fn mcp_http_delete(State(state): State<Arc<HttpState>>, headers: HeaderMap) -> Response {
     let sid = headers
         .get(MCP_SESSION_ID_HEADER)
@@ -292,8 +357,15 @@ async fn mcp_http_delete(State(state): State<Arc<HttpState>>, headers: HeaderMap
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    let deleted = if let Some(id) = sid {
-        state.http_sessions.lock().unwrap().remove(id)
+    let removed = if let Some(id) = sid {
+        state.http_sessions.lock().await.remove(id)
+    } else {
+        None
+    };
+
+    let deleted = if let Some(session_server) = removed {
+        session_server.shutdown().await;
+        true
     } else {
         false
     };
@@ -308,124 +380,25 @@ async fn mcp_http_delete(State(state): State<Arc<HttpState>>, headers: HeaderMap
         .into_response()
 }
 
-struct SseCleanupStream<S> {
-    inner: Pin<Box<S>>,
-    session_id: String,
-    state: Arc<HttpState>,
-}
-
-impl<S: Stream> Stream for SseCleanupStream<S> {
-    type Item = S::Item;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.inner.as_mut().poll_next(cx)
-    }
-}
-
-impl<S> Drop for SseCleanupStream<S> {
-    fn drop(&mut self) {
-        if let Ok(mut guard) = self.state.sse_senders.lock() {
-            guard.remove(&self.session_id);
-        }
-    }
-}
-
-async fn legacy_sse_connect(
-    State(state): State<Arc<HttpState>>,
-) -> Sse<impl Stream<Item = std::result::Result<Event, Infallible>>> {
-    let session_id = state.next_id("sse");
-    let (tx, rx) = mpsc::unbounded_channel::<String>();
-    state
-        .sse_senders
-        .lock()
-        .unwrap()
-        .insert(session_id.clone(), tx);
-
-    let endpoint_event = Event::default()
-        .event("endpoint")
-        .data(format!("/messages?sessionId={session_id}"));
-
-    let initial = stream::once(async move { Ok::<Event, Infallible>(endpoint_event) });
-    let message_stream = stream::unfold(rx, |mut rx| async move {
-        rx.recv().await.map(|msg| {
-            let ev = Event::default().event("message").data(msg);
-            (Ok::<Event, Infallible>(ev), rx)
-        })
-    });
-
-    use futures_util::StreamExt;
-    let combined = SseCleanupStream {
-        inner: Box::pin(initial.chain(message_stream)),
-        session_id,
-        state: Arc::clone(&state),
-    };
-    Sse::new(combined).keep_alive(
-        KeepAlive::new()
-            .interval(Duration::from_secs(15))
-            .text("keepalive"),
-    )
-}
-
-#[derive(Debug, Deserialize)]
-struct LegacyMessagesQuery {
-    #[serde(rename = "sessionId")]
-    session_id: String,
-}
-
-async fn legacy_sse_messages(
-    State(state): State<Arc<HttpState>>,
-    Query(query): Query<LegacyMessagesQuery>,
-    body: String,
-) -> Response {
-    let sender = {
-        let guard = state.sse_senders.lock().unwrap();
-        guard.get(&query.session_id).cloned()
-    };
-    let Some(tx) = sender else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({
-                "error": format!("unknown SSE sessionId '{}'", query.session_id)
-            })),
-        )
-            .into_response();
-    };
-
-    let parsed: Value = match serde_json::from_str(&body) {
-        Ok(v) => v,
-        Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({
-                    "jsonrpc": "2.0",
-                    "id": Value::Null,
-                    "error": {
-                        "code": -32700,
-                        "message": format!("Parse error: {e}")
-                    }
-                })),
-            )
-                .into_response();
-        }
-    };
-
-    if let Some(reply) = state.server.handle_value(parsed).await
-        && let Ok(serialized) = serde_json::to_string(&reply)
-        && tx.send(serialized).is_err()
-    {
-        state.sse_senders.lock().unwrap().remove(&query.session_id);
-        return (
-            StatusCode::GONE,
-            Json(json!({ "error": "SSE stream closed" })),
-        )
-            .into_response();
-    }
-
-    StatusCode::ACCEPTED.into_response()
-}
-
 async fn health_handler(State(state): State<Arc<HttpState>>) -> impl IntoResponse {
-    let (active, sessions) = state.server.sessions().list_sessions().await;
+    let (mut active, base_sessions) = state.base_server.sessions().list_sessions().await;
+    let mut session_count = base_sessions.len();
+    let http_servers: Vec<Arc<McpServer>> = state
+        .http_sessions
+        .lock()
+        .await
+        .values()
+        .cloned()
+        .collect();
+    let mcp_http_sessions = http_servers.len();
+    for srv in http_servers {
+        let (srv_active, srv_sessions) = srv.sessions().list_sessions().await;
+        session_count += srv_sessions.len();
+        if active.is_none() {
+            active = srv_active;
+        }
+    }
+
     (
         StatusCode::OK,
         Json(json!({
@@ -434,8 +407,11 @@ async fn health_handler(State(state): State<Arc<HttpState>>) -> impl IntoRespons
             "mode": state.mode,
             "version": env!("CARGO_PKG_VERSION"),
             "mcp_path": state.mcp_path,
+            "upload_storage": state.base_server.sessions().upload_storage().as_str(),
+            "active_ws_sessions": state.base_server.active_ws_session_count(),
+            "mcp_http_sessions": mcp_http_sessions,
             "active_session": active,
-            "session_count": sessions.len(),
+            "session_count": session_count,
         })),
     )
 }
@@ -449,4 +425,90 @@ async fn skill_handler() -> impl IntoResponse {
         )],
         SKILL_MD,
     )
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::McpServerConfig;
+    use crate::uploads::UploadStorageMode;
+    use std::path::PathBuf;
+
+    async fn test_delete_mcp_cleans_exact_workspace(
+        mode: UploadStorageMode,
+        uploads_dir: Option<PathBuf>,
+    ) {
+        let base_server = Arc::new(McpServer::new(McpServerConfig {
+            boards_dir: PathBuf::from("../../boards"),
+            esp_emu_bin: PathBuf::from("esp-emu"),
+            default_ui_addr: None,
+            upload_storage: mode,
+            uploads_dir: uploads_dir.clone(),
+        }));
+        let base_ws = base_server.sessions().workspace_dir().to_path_buf();
+        let (_, state) = build_mcp_router_inner(base_server, "/mcp", "mcp");
+
+        // Initialize an isolated HTTP MCP session.
+        let init_body = serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-03-26" }
+        }))
+        .unwrap();
+        let resp = mcp_http_post(State(Arc::clone(&state)), HeaderMap::new(), init_body).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let sid = resp
+            .headers()
+            .get(MCP_SESSION_ID_HEADER)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+
+        // Inspect exact workspace directory allocated for this session.
+        let session_ws = {
+            let guard = state.http_sessions.lock().await;
+            guard.get(&sid).unwrap().sessions().workspace_dir().to_path_buf()
+        };
+        assert_ne!(session_ws, base_ws);
+        assert!(session_ws.exists());
+        let sentinel = session_ws.join("sd-card.img");
+        std::fs::write(&sentinel, b"ephemeral-sd-data").unwrap();
+
+        // DELETE /mcp must remove the session workspace and sentinel file immediately.
+        let mut del_headers = HeaderMap::new();
+        del_headers.insert(
+            HeaderName::from_static(MCP_SESSION_ID_HEADER),
+            HeaderValue::from_str(&sid).unwrap(),
+        );
+        let del_resp = mcp_http_delete(State(Arc::clone(&state)), del_headers).await;
+        assert_eq!(del_resp.status(), StatusCode::OK);
+        assert!(!session_ws.exists(), "session workspace survived DELETE /mcp");
+        assert!(!sentinel.exists(), "sentinel file survived DELETE /mcp");
+        assert!(base_ws.exists(), "base server workspace must remain until shutdown");
+
+        state.shutdown_all().await;
+        assert!(!base_ws.exists(), "base server workspace survived shutdown_all");
+        if let Some(dir) = uploads_dir {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn delete_mcp_cleans_exact_ram_workspace() {
+        test_delete_mcp_cleans_exact_workspace(UploadStorageMode::Ram, None).await;
+    }
+
+    #[tokio::test]
+    async fn delete_mcp_cleans_exact_disk_workspace() {
+        let dir = std::env::temp_dir().join(format!(
+            "microemu-transport-disk-cleanup-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        test_delete_mcp_cleans_exact_workspace(UploadStorageMode::Disk, Some(dir)).await;
+    }
 }

@@ -223,6 +223,9 @@ fn cli_serve_exposes_webui_api_and_mcp_while_mcp_http_exposes_mcp_only() {
 
     let serve_health = wait_for_health(serve_addr);
     assert_eq!(serve_health["mode"], "serve");
+    assert_eq!(serve_health["upload_storage"], "ram");
+    assert_eq!(serve_health["active_ws_sessions"], 0);
+    assert_eq!(serve_health["mcp_http_sessions"], 0);
 
     let (status, body) = raw_http(serve_addr, "GET", "/", None);
     assert_eq!(status, 200);
@@ -262,6 +265,39 @@ fn cli_serve_exposes_webui_api_and_mcp_while_mcp_http_exposes_mcp_only() {
 
     let mcp_health = wait_for_health(mcp_addr);
     assert_eq!(mcp_health["mode"], "mcp");
+    assert_eq!(mcp_health["upload_storage"], "ram");
+
+    // 3. Explicit `--upload-storage disk --uploads-dir <DIR>`
+    let disk_dir = std::env::temp_dir().join(format!(
+        "microemu-cli-disk-storage-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&disk_dir);
+    let disk_addr = free_addr();
+    let _disk_guard = ChildGuard(
+        Command::new(microemu_bin())
+            .arg("--boards-dir")
+            .arg(workspace_boards_dir())
+            .args([
+                "serve",
+                "--bind",
+                &disk_addr.to_string(),
+                "--upload-storage",
+                "disk",
+                "--uploads-dir",
+            ])
+            .arg(&disk_dir)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn microemu serve --upload-storage disk"),
+    );
+    let disk_health = wait_for_health(disk_addr);
+    assert_eq!(disk_health["mode"], "serve");
+    assert_eq!(disk_health["upload_storage"], "disk");
+    assert!(disk_dir.exists(), "expected configured --uploads-dir to be created");
+    drop(_disk_guard);
+    let _ = std::fs::remove_dir_all(&disk_dir);
 
     let (status, body) = raw_http(mcp_addr, "POST", "/mcp", Some(&init));
     assert_eq!(status, 200);

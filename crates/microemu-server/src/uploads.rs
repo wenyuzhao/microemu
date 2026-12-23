@@ -15,8 +15,87 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static NEXT_SEQ: AtomicU64 = AtomicU64::new(1);
+static NEXT_WORKSPACE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const MAX_FILENAME_LEN: usize = 128;
+
+/// Backing storage medium for uploaded firmware, ELFs, eFuse images, and virtual FAT32 SD cards.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UploadStorageMode {
+    /// Store files in RAM (`/dev/shm` tmpfs on Linux; falls back to OS temp dir if unavailable).
+    #[default]
+    Ram,
+    /// Store files on disk (under configured `--uploads-dir` or OS temp dir).
+    Disk,
+}
+
+impl UploadStorageMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Ram => "ram",
+            Self::Disk => "disk",
+        }
+    }
+}
+
+impl fmt::Display for UploadStorageMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for UploadStorageMode {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "ram" | "mem" | "memory" | "tmpfs" => Ok(Self::Ram),
+            "disk" | "fs" | "file" => Ok(Self::Disk),
+            other => bail!("invalid upload storage mode '{other}' (expected 'ram' or 'disk')"),
+        }
+    }
+}
+
+/// Resolve the base directory for `mode` and allocate a unique ephemeral workspace subdirectory.
+pub fn allocate_workspace_dir(
+    mode: UploadStorageMode,
+    disk_base_dir: Option<&Path>,
+    label: &str,
+) -> Result<(PathBuf, UploadStorageMode)> {
+    let seq = NEXT_WORKSPACE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let safe_label: String = label
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let dir_name = format!("microemu-{safe_label}-{pid}-{seq}");
+
+    let (base, effective_mode) = match mode {
+        UploadStorageMode::Ram => {
+            let shm = Path::new("/dev/shm");
+            if shm.is_dir() {
+                (shm.to_path_buf(), UploadStorageMode::Ram)
+            } else {
+                tracing::warn!(
+                    "/dev/shm is unavailable; falling back to OS temp dir for RAM upload storage"
+                );
+                (std::env::temp_dir(), UploadStorageMode::Ram)
+            }
+        }
+        UploadStorageMode::Disk => {
+            let base = disk_base_dir
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| std::env::temp_dir().join("microemu-uploads"));
+            (base, UploadStorageMode::Disk)
+        }
+    };
+
+    let dir = base.join(dir_name);
+    fs::create_dir_all(&dir)
+        .with_context(|| format!("failed to create workspace directory {}", dir.display()))?;
+    Ok((dir, effective_mode))
+}
 
 /// Category of an uploaded or generated artifact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -95,10 +174,26 @@ pub struct ArtifactRecord {
     pub created_at: String,
 }
 
-/// Thread-safe store managing uploaded/generated artifacts on disk.
+#[derive(Debug)]
+struct WorkspaceDirGuard {
+    root_dir: PathBuf,
+    cleanup_on_drop: bool,
+}
+
+impl Drop for WorkspaceDirGuard {
+    fn drop(&mut self) {
+        if self.cleanup_on_drop {
+            let _ = fs::remove_dir_all(&self.root_dir);
+        }
+    }
+}
+
+/// Thread-safe store managing uploaded/generated artifacts in RAM (`tmpfs`) or on disk.
 #[derive(Debug, Clone)]
 pub struct ArtifactStore {
     root_dir: Arc<PathBuf>,
+    storage_mode: UploadStorageMode,
+    guard: Arc<WorkspaceDirGuard>,
     index: Arc<Mutex<HashMap<String, ArtifactRecord>>>,
 }
 
@@ -163,15 +258,102 @@ impl ArtifactStore {
             );
         }
 
+        let root_arc = Arc::new(root_dir.clone());
         Ok(Self {
-            root_dir: Arc::new(root_dir),
+            root_dir: root_arc,
+            storage_mode: UploadStorageMode::Disk,
+            guard: Arc::new(WorkspaceDirGuard {
+                root_dir,
+                cleanup_on_drop: false,
+            }),
             index: Arc::new(Mutex::new(records)),
+        })
+    }
+
+    /// Creates a fresh ephemeral `ArtifactStore` in RAM (`/dev/shm`) or on disk.
+    ///
+    /// Its directory and all files inside it are deleted both when `cleanup_all()`
+    /// is called and unconditionally when the last clone is dropped.
+    pub fn new_ephemeral(
+        mode: UploadStorageMode,
+        disk_base_dir: Option<&Path>,
+        label: &str,
+    ) -> Result<Self> {
+        let (root_dir, effective_mode) = allocate_workspace_dir(mode, disk_base_dir, label)?;
+        let root_arc = Arc::new(root_dir.clone());
+        Ok(Self {
+            root_dir: root_arc,
+            storage_mode: effective_mode,
+            guard: Arc::new(WorkspaceDirGuard {
+                root_dir,
+                cleanup_on_drop: true,
+            }),
+            index: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
     /// Returns the root directory where artifacts are saved.
     pub fn root_dir(&self) -> &Path {
         self.root_dir.as_path()
+    }
+
+    /// Returns the configured backing storage mode (`ram` or `disk`).
+    pub fn storage_mode(&self) -> UploadStorageMode {
+        self.storage_mode
+    }
+
+    /// Deletes all tracked artifacts and removes the entire workspace directory
+    /// (whether backed by RAM or disk).
+    pub fn cleanup_all(&self) {
+        if let Ok(mut guard) = self.index.lock() {
+            guard.clear();
+        }
+        let _ = fs::remove_dir_all(&self.guard.root_dir);
+    }
+
+    /// Pre-allocates a destination path for streaming chunked uploads.
+    pub fn allocate_stream_target(
+        &self,
+        filename: &str,
+        kind: Option<ArtifactKind>,
+    ) -> Result<(String, String, ArtifactKind, PathBuf)> {
+        fs::create_dir_all(self.root_dir.as_path()).with_context(|| {
+            format!(
+                "failed to ensure artifact directory {}",
+                self.root_dir.display()
+            )
+        })?;
+        let safe_filename = sanitize_filename(filename);
+        let resolved_kind = kind.unwrap_or_else(|| ArtifactKind::from_filename(&safe_filename));
+        let id = generate_id();
+        let dest_path = self.root_dir.join(format!("{id}-{safe_filename}"));
+        Ok((id, safe_filename, resolved_kind, dest_path))
+    }
+
+    /// Finalizes a streamed file written to `dest_path` and inserts it into the index.
+    pub fn commit_stream_target(
+        &self,
+        id: String,
+        safe_filename: String,
+        kind: ArtifactKind,
+        dest_path: PathBuf,
+        size_bytes: u64,
+    ) -> Result<ArtifactRecord> {
+        let record = ArtifactRecord {
+            download_url: format!("/api/uploads/{id}"),
+            id: id.clone(),
+            filename: safe_filename,
+            kind,
+            size_bytes,
+            path: dest_path,
+            created_at: now_rfc3339_utc(),
+        };
+        let mut guard = self
+            .index
+            .lock()
+            .map_err(|_| anyhow!("artifact store lock poisoned"))?;
+        guard.insert(id, record.clone());
+        Ok(record)
     }
 
     /// Saves raw bytes to `<root_dir>/<id>-<safe_filename>` and indexes the artifact.

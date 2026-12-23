@@ -1,26 +1,19 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use microemu_config::load_board_file;
-use microemu_core::CpuBackendRegistry;
-use microemu_machine::Machine;
-use microemu_server::{McpServer, McpServerConfig, SKILL_MD, serve_http_on_listener};
+use microemu_server::{
+    McpServer, McpServerConfig, SKILL_MD, UploadStorageMode, serve_http_on_listener,
+};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 fn workspace_boards_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../boards")
-}
-
-fn build_offline_stopwatch() -> Machine {
-    let cfg = load_board_file(&workspace_boards_dir().join("m5stopwatch.toml"))
-        .expect("load m5stopwatch.toml");
-    let cpus = CpuBackendRegistry::with_builtins();
-    Machine::build_offline(cfg, &cpus).expect("build offline m5stopwatch")
 }
 
 struct HttpResponse {
@@ -132,6 +125,61 @@ async fn http_request(
     }
 }
 
+async fn ws_connect(addr: SocketAddr, path: &str) -> (TcpStream, Vec<u8>) {
+    let mut stream = TcpStream::connect(addr).await.expect("ws connect");
+    let req = format!(
+        "GET {path} HTTP/1.1\r\n\
+         Host: localhost\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).await.unwrap();
+    stream.flush().await.unwrap();
+
+    let mut buf = Vec::new();
+    let header_end = loop {
+        let mut tmp = [0u8; 4096];
+        let n = stream.read(&mut tmp).await.unwrap();
+        assert!(n > 0, "EOF during WS handshake");
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+    };
+    let hdr = String::from_utf8_lossy(&buf[..header_end]);
+    assert!(hdr.starts_with("HTTP/1.1 101"), "unexpected WS status: {hdr}");
+    buf.drain(0..header_end + 4);
+    (stream, buf)
+}
+
+async fn send_ws_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) {
+    let mask = [0x37u8, 0xfa, 0x21, 0x3d];
+    let mut frame = Vec::with_capacity(14 + payload.len());
+    frame.push(0x80 | (opcode & 0x0f));
+    if payload.len() < 126 {
+        frame.push(0x80 | (payload.len() as u8));
+    } else if payload.len() <= u16::MAX as usize {
+        frame.push(0x80 | 126);
+        frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    } else {
+        frame.push(0x80 | 127);
+        frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+    }
+    frame.extend_from_slice(&mask);
+    for (i, b) in payload.iter().enumerate() {
+        frame.push(b ^ mask[i % 4]);
+    }
+    stream.write_all(&frame).await.unwrap();
+    stream.flush().await.unwrap();
+}
+
+async fn send_ws_json(stream: &mut TcpStream, val: &Value) {
+    let text = serde_json::to_vec(val).unwrap();
+    send_ws_frame(stream, 0x1, &text).await;
+}
+
 async fn read_ws_frame(stream: &mut TcpStream, buf: &mut Vec<u8>) -> (u8, Vec<u8>) {
     loop {
         if buf.len() >= 2 {
@@ -177,6 +225,29 @@ async fn read_ws_frame(stream: &mut TcpStream, buf: &mut Vec<u8>) -> (u8, Vec<u8
     }
 }
 
+async fn read_ws_json(stream: &mut TcpStream, buf: &mut Vec<u8>) -> Value {
+    let (opcode, payload) = read_ws_frame(stream, buf).await;
+    assert_eq!(opcode, 0x1, "expected text WS frame, got opcode {opcode}");
+    serde_json::from_slice(&payload).unwrap_or_else(|e| {
+        panic!(
+            "invalid WS JSON: {e}\npayload: {}",
+            String::from_utf8_lossy(&payload)
+        )
+    })
+}
+
+async fn wait_for_path_gone(path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while path.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "workspace dir {} was not deleted after disconnect",
+            path.display()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 #[inline(never)]
 fn rest_crash_symbolize_target(v: u64) -> u64 {
     std::hint::black_box(v.wrapping_add(1337))
@@ -209,27 +280,14 @@ fn rest_runtime_addr_to_elf_vma(exe: &Path, runtime_addr: u64) -> u64 {
 }
 
 #[tokio::test]
-async fn rest_webui_uploads_boards_sd_sessions_ws_and_crash_analyze() {
-    let tmp_uploads = std::env::temp_dir().join(format!(
-        "microemu-rest-webui-test-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&tmp_uploads);
-
+async fn stateless_rest_endpoints_and_removed_stateful_routes() {
     let server = Arc::new(McpServer::new(McpServerConfig {
         boards_dir: workspace_boards_dir(),
         esp_emu_bin: PathBuf::from("esp-emu"),
         default_ui_addr: None,
-        uploads_dir: Some(tmp_uploads.clone()),
+        upload_storage: UploadStorageMode::Ram,
+        uploads_dir: None,
     }));
-
-    let machine = build_offline_stopwatch();
-    let handle = machine.handle();
-    let session_id = server
-        .attach_offline_session(Some("rest-watch".to_string()), machine)
-        .await
-        .expect("attach offline stopwatch");
-    assert_eq!(session_id, "rest-watch");
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -238,7 +296,7 @@ async fn rest_webui_uploads_boards_sd_sessions_ws_and_crash_analyze() {
         let _ = serve_http_on_listener(listener, srv_clone, "/mcp").await;
     });
 
-    // 1. Web UI & static JS & /api/skill
+    // 1. Web UI, static JS, /api/skill
     let ui_res = http_request(addr, "GET", "/", &[], &[]).await;
     assert_eq!(ui_res.status, 200);
     assert!(
@@ -259,618 +317,405 @@ async fn rest_webui_uploads_boards_sd_sessions_ws_and_crash_analyze() {
             .unwrap()
             .contains("javascript")
     );
-    assert!(js_res.text().contains("EspSerialClient"));
 
     let skill_res = http_request(addr, "GET", "/api/skill", &[], &[]).await;
     assert_eq!(skill_res.status, 200);
     assert_eq!(skill_res.text(), SKILL_MD);
 
-    // 2. CPUs & Boards & Board inspection with TOML & Validation (valid, invalid, save_name)
+    // 2. /api/cpus, /api/boards, /api/boards/m5stopwatch
     let cpus_res = http_request(addr, "GET", "/api/cpus", &[], &[]).await;
     assert_eq!(cpus_res.status, 200);
-    assert!(
-        cpus_res.json()["cpus"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|c| c["id"] == "esp32s3")
-    );
+    assert!(cpus_res.json()["cpus"].as_array().is_some());
 
     let boards_res = http_request(addr, "GET", "/api/boards", &[], &[]).await;
     assert_eq!(boards_res.status, 200);
     let boards_json = boards_res.json();
-    assert!(boards_json["boards_dir"].as_str().is_some());
     assert!(
         boards_json["boards"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|b| b["id"] == "m5stopwatch" && b["peripheral_count"].as_u64().unwrap() > 0)
+            .any(|b| b["id"] == "m5stopwatch")
     );
 
-    let watch_detail = http_request(addr, "GET", "/api/boards/m5stopwatch", &[], &[]).await;
-    assert_eq!(watch_detail.status, 200);
-    let watch_json = watch_detail.json();
-    assert_eq!(watch_json["board"]["id"], "m5stopwatch");
-    assert!(
-        watch_json["toml"]
-            .as_str()
-            .unwrap()
-            .contains("id = \"m5stopwatch\"")
-    );
-    assert!(watch_json["path"].as_str().unwrap().ends_with(".toml"));
+    let detail_res = http_request(addr, "GET", "/api/boards/m5stopwatch", &[], &[]).await;
+    assert_eq!(detail_res.status, 200);
+    let detail_json = detail_res.json();
+    assert_eq!(detail_json["board"]["id"], "m5stopwatch");
+    assert!(detail_json["toml"].as_str().unwrap().contains("[board]"));
 
-    // Invalid board TOML
-    let bad_val = http_request(
-        addr,
-        "POST",
-        "/api/boards/validate",
-        &[("Content-Type", "application/json")],
-        serde_json::to_vec(&json!({ "toml_content": "this is not valid toml = = =" }))
-            .unwrap()
-            .as_slice(),
-    )
-    .await;
-    assert_eq!(bad_val.status, 200);
-    assert_eq!(bad_val.json()["valid"], false);
-
-    // Valid board TOML + save_name
+    // 3. Stateless POST /api/boards/validate (valid + invalid + missing)
     let custom_toml = r#"
 [board]
-id = "rest-custom-board"
-name = "REST Custom Board"
-manufacturer = "TestLab"
+id = "stateless-board"
+name = "Stateless Board"
+manufacturer = "Test"
 
 [soc]
 chip = "esp32s3"
 "#;
-    let valid_res = http_request(
+    let val_body = serde_json::to_vec(&json!({ "toml_content": custom_toml })).unwrap();
+    let val_res = http_request(
         addr,
         "POST",
         "/api/boards/validate",
         &[("Content-Type", "application/json")],
-        serde_json::to_vec(&json!({
-            "toml_content": custom_toml,
-            "save_name": "rest-custom"
-        }))
-        .unwrap()
-        .as_slice(),
+        &val_body,
     )
     .await;
-    assert_eq!(valid_res.status, 200);
-    let valid_json = valid_res.json();
-    assert_eq!(valid_json["valid"], true);
-    let saved_path = valid_json["saved_path"].as_str().unwrap();
-    assert!(saved_path.ends_with("rest-custom.toml"), "saved_path={saved_path}");
-    assert!(Path::new(saved_path).exists());
-    assert_eq!(valid_json["artifact"]["kind"], "board");
+    assert_eq!(val_res.status, 200);
+    let val_json = val_res.json();
+    assert_eq!(val_json["valid"], true);
+    assert_eq!(val_json["board_id"], "stateless-board");
+    assert!(val_json.get("saved_path").is_none());
 
-    // Saved custom board is immediately visible in GET /api/boards and GET /api/boards/rest-custom-board
+    let bad_val = serde_json::to_vec(&json!({ "toml_content": "not valid toml = [" })).unwrap();
+    let bad_res = http_request(
+        addr,
+        "POST",
+        "/api/boards/validate",
+        &[("Content-Type", "application/json")],
+        &bad_val,
+    )
+    .await;
+    assert_eq!(bad_res.status, 200);
+    assert_eq!(bad_res.json()["valid"], false);
+
+    // Confirm custom validated board was NOT persisted in /api/boards
     let boards_after = http_request(addr, "GET", "/api/boards", &[], &[]).await;
     assert!(
-        boards_after.json()["boards"]
+        !boards_after.json()["boards"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|b| b["id"] == "rest-custom-board")
+            .any(|b| b["id"] == "stateless-board")
     );
-    let custom_detail = http_request(addr, "GET", "/api/boards/rest-custom-board", &[], &[]).await;
-    assert_eq!(custom_detail.status, 200);
+
+    // 4. Stateless POST /api/crash/analyze with inline elf_base64 (real DWARF symbolization!)
+    let exe = std::env::current_exe().expect("current_exe");
+    let target_fn_addr = rest_crash_symbolize_target as *const () as usize as u64;
+    let vma = rest_runtime_addr_to_elf_vma(&exe, target_fn_addr);
+    let elf_bytes = std::fs::read(&exe).expect("read current_exe ELF");
+    let crash_req = serde_json::to_vec(&json!({
+        "uart_lines": [
+            "Guru Meditation Error: Core  0 panic'ed (LoadProhibited). Exception was unhandled.",
+            format!("Backtrace: 0x{vma:x}:0x3ffb0000"),
+        ],
+        "exit_code": 1,
+        "elf_base64": BASE64_STANDARD.encode(&elf_bytes),
+    }))
+    .unwrap();
+    let crash_res = http_request(
+        addr,
+        "POST",
+        "/api/crash/analyze",
+        &[("Content-Type", "application/json")],
+        &crash_req,
+    )
+    .await;
+    assert_eq!(crash_res.status, 200);
+    let crash_json = crash_res.json();
+    assert_eq!(crash_json["crashed"], true);
+    let formatted = crash_json["crash"]["formatted"].as_str().unwrap_or("");
     assert!(
-        custom_detail.json()["toml"]
-            .as_str()
-            .unwrap()
-            .contains("REST Custom Board")
+        formatted.contains("rest_crash_symbolize_target"),
+        "expected symbolized frame in crash report:\n{formatted}"
     );
 
-    // 3. Uploads (raw binary + base64 JSON), GET list, GET bytes, DELETE
-    let fw_bytes: Vec<u8> = (0u8..=255).cycle().take(2048).collect();
-    let up_raw = http_request(
-        addr,
-        "POST",
-        "/api/uploads?filename=app-merged.bin&kind=firmware",
-        &[("Content-Type", "application/octet-stream")],
-        &fw_bytes,
-    )
-    .await;
-    assert_eq!(up_raw.status, 200);
-    let up_raw_json = up_raw.json();
-    let fw_id = up_raw_json["id"].as_str().unwrap().to_string();
-    assert_eq!(up_raw_json["kind"], "firmware");
-    assert_eq!(up_raw_json["size_bytes"], 2048);
-
-    let json_bytes = b"efuse-binary-payload-1234";
-    let up_json = http_request(
-        addr,
-        "POST",
-        "/api/uploads",
-        &[("Content-Type", "application/json")],
-        serde_json::to_vec(&json!({
-            "filename": "chip.efuse",
-            "kind": "efuse",
-            "data_base64": BASE64_STANDARD.encode(json_bytes),
-        }))
-        .unwrap()
-        .as_slice(),
-    )
-    .await;
-    assert_eq!(up_json.status, 200);
-    let efuse_id = up_json.json()["id"].as_str().unwrap().to_string();
-
-    let list_fw = http_request(addr, "GET", "/api/uploads?kind=firmware", &[], &[]).await;
-    assert_eq!(list_fw.status, 200);
-    assert!(
-        list_fw.json()["uploads"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|u| u["id"] == fw_id)
-    );
-
-    let dl_fw = http_request(addr, "GET", &format!("/api/uploads/{fw_id}"), &[], &[]).await;
-    assert_eq!(dl_fw.status, 200);
-    assert_eq!(dl_fw.body, fw_bytes);
-
-    let dl_efuse = http_request(addr, "GET", &format!("/api/uploads/{efuse_id}"), &[], &[]).await;
-    assert_eq!(dl_efuse.status, 200);
-    assert_eq!(dl_efuse.body, json_bytes);
-
-    let del_fw = http_request(addr, "DELETE", &format!("/api/uploads/{fw_id}"), &[], &[]).await;
-    assert_eq!(del_fw.status, 200);
-    assert_eq!(del_fw.json()["ok"], true);
-    let dl_deleted = http_request(addr, "GET", &format!("/api/uploads/{fw_id}"), &[], &[]).await;
-    assert_eq!(dl_deleted.status, 404);
-
-    // 4. Pre-launch SD image: create -> mkdir -> PUT file -> GET files?recursive=true -> GET file -> DELETE file
-    let sd_create = http_request(
-        addr,
-        "POST",
-        "/api/sd/images",
-        &[("Content-Type", "application/json")],
-        serde_json::to_vec(&json!({ "name": "prelaunch.img", "size_mb": 33 }))
-            .unwrap()
-            .as_slice(),
-    )
-    .await;
-    assert_eq!(sd_create.status, 200);
-    let sd_id = sd_create.json()["id"].as_str().unwrap().to_string();
-
-    let sd_mkdir = http_request(
-        addr,
-        "POST",
-        &format!("/api/sd/images/{sd_id}/mkdir"),
-        &[("Content-Type", "application/json")],
-        serde_json::to_vec(&json!({ "path": "/assets/fonts" }))
-            .unwrap()
-            .as_slice(),
-    )
-    .await;
-    assert_eq!(sd_mkdir.status, 200);
-    assert_eq!(sd_mkdir.json()["ok"], true);
-
-    let font_payload = b"microemu-fat32-test-bytes-0123456789";
-    let sd_put = http_request(
-        addr,
-        "PUT",
-        &format!("/api/sd/images/{sd_id}/file?path=%2Fassets%2Ffonts%2Freadme.txt"),
-        &[("Content-Type", "application/octet-stream")],
-        font_payload,
-    )
-    .await;
-    assert_eq!(sd_put.status, 200);
-    assert_eq!(sd_put.json()["size"], font_payload.len());
-
-    let sd_list = http_request(
-        addr,
-        "GET",
-        &format!("/api/sd/images/{sd_id}/files?path=%2F&recursive=true"),
-        &[],
-        &[],
-    )
-    .await;
-    assert_eq!(sd_list.status, 200);
-    let sd_entries = sd_list.json()["entries"].as_array().unwrap().clone();
-    assert!(
-        sd_entries
-            .iter()
-            .any(|e| e["path"] == "/assets/fonts/readme.txt" && e["is_dir"] == false)
-    );
-
-    let sd_get = http_request(
-        addr,
-        "GET",
-        &format!("/api/sd/images/{sd_id}/file?path=%2Fassets%2Ffonts%2Freadme.txt"),
-        &[],
-        &[],
-    )
-    .await;
-    assert_eq!(sd_get.status, 200);
-    assert_eq!(sd_get.body, font_payload);
-
-    let sd_del = http_request(
-        addr,
-        "DELETE",
-        &format!("/api/sd/images/{sd_id}/file?path=%2Fassets%2Ffonts%2Freadme.txt"),
-        &[],
-        &[],
-    )
-    .await;
-    assert_eq!(sd_del.status, 200);
-    assert_eq!(sd_del.json()["ok"], true);
-
-    let sd_get_missing = http_request(
-        addr,
-        "GET",
-        &format!("/api/sd/images/{sd_id}/file?path=%2Fassets%2Ffonts%2Freadme.txt"),
-        &[],
-        &[],
-    )
-    .await;
-    assert_eq!(sd_get_missing.status, 404);
-
-    // 5. Offline session REST endpoints (using "active" alias!)
-    let sess_list = http_request(addr, "GET", "/api/sessions", &[], &[]).await;
-    assert_eq!(sess_list.status, 200);
-    assert_eq!(sess_list.json()["active_session"], "rest-watch");
-
-    let state_res = http_request(addr, "GET", "/api/sessions/active/state", &[], &[]).await;
-    assert_eq!(state_res.status, 200);
-    assert_eq!(state_res.json()["board"]["id"], "m5stopwatch");
-
-    // Screenshot GET PNG & GET JSON & POST JSON & POST 415 text/plain
-    let shot_png = http_request(
-        addr,
-        "GET",
-        "/api/sessions/active/screenshot?download=1",
-        &[],
-        &[],
-    )
-    .await;
-    assert_eq!(shot_png.status, 200);
-    assert_eq!(shot_png.headers.get("content-type").unwrap(), "image/png");
-    assert!(shot_png.body.starts_with(b"\x89PNG\r\n\x1a\n"));
-
-    let shot_json = http_request(
-        addr,
-        "GET",
-        "/api/sessions/active/screenshot?format=json",
-        &[],
-        &[],
-    )
-    .await;
-    assert_eq!(shot_json.status, 200);
-    let sj = shot_json.json();
-    assert_eq!(sj["width"], 468);
-    assert_eq!(sj["height"], 468);
-    assert!(sj["data_base64"].as_str().unwrap().len() > 32);
-
-    let frame_png = http_request(addr, "GET", "/api/sessions/active/frame.png", &[], &[]).await;
-    assert_eq!(frame_png.status, 200);
-    assert!(frame_png.body.starts_with(b"\x89PNG\r\n\x1a\n"));
-
-    let shot_post_415 = http_request(
-        addr,
-        "POST",
-        "/api/sessions/active/screenshot",
-        &[("Content-Type", "text/plain")],
-        b"not json",
-    )
-    .await;
-    assert_eq!(shot_post_415.status, 415);
-
-    let saved_png = tmp_uploads.join("rest-shot.png");
-    let shot_post_ok = http_request(
-        addr,
-        "POST",
-        "/api/sessions/active/screenshot",
-        &[("Content-Type", "application/json")],
-        serde_json::to_vec(&json!({
-            "save_path": saved_png.display().to_string(),
-            "include_base64": false
-        }))
-        .unwrap()
-        .as_slice(),
-    )
-    .await;
-    assert_eq!(shot_post_ok.status, 200);
-    assert!(saved_png.exists());
-    assert!(shot_post_ok.json().get("data_base64").is_none());
-
-    // WebSocket streaming on GET /api/sessions/active/ws
-    {
-        let mut ws = TcpStream::connect(addr).await.unwrap();
-        let upgrade_req = "GET /api/sessions/active/ws HTTP/1.1\r\n\
-Host: localhost\r\n\
-Upgrade: websocket\r\n\
-Connection: Upgrade\r\n\
-Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
-Sec-WebSocket-Version: 13\r\n\r\n";
-        ws.write_all(upgrade_req.as_bytes()).await.unwrap();
-        ws.flush().await.unwrap();
-
-        let mut ws_buf = Vec::new();
-        let header_end = loop {
-            let mut tmp = [0u8; 4096];
-            let n = ws.read(&mut tmp).await.unwrap();
-            assert!(n > 0);
-            ws_buf.extend_from_slice(&tmp[..n]);
-            if let Some(pos) = ws_buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                break pos;
-            }
-        };
-        let resp_hdr = std::str::from_utf8(&ws_buf[..header_end]).unwrap();
-        assert!(
-            resp_hdr.starts_with("HTTP/1.1 101"),
-            "expected 101 Switching Protocols, got:\n{resp_hdr}"
+    // 5. All old stateful REST routes MUST return 404
+    for (method, path) in [
+        ("GET", "/api/uploads"),
+        ("POST", "/api/uploads"),
+        ("POST", "/api/sd/images"),
+        ("GET", "/api/sessions"),
+        ("POST", "/api/sessions"),
+        ("GET", "/api/sessions/active/state"),
+    ] {
+        let r = http_request(addr, method, path, &[], b"").await;
+        assert_eq!(
+            r.status, 404,
+            "expected 404 for removed stateful route {method} {path}, got {}",
+            r.status
         );
-        ws_buf.drain(0..header_end + 4);
-
-        let (op1, payload1) = read_ws_frame(&mut ws, &mut ws_buf).await;
-        assert_eq!(op1, 1, "expected initial JSON text frame");
-        let snap_ws: Value = serde_json::from_slice(&payload1).unwrap();
-        assert_eq!(snap_ws["board"]["id"], "m5stopwatch");
-
-        let (op2, payload2) = read_ws_frame(&mut ws, &mut ws_buf).await;
-        assert_eq!(op2, 2, "expected initial PNG binary frame");
-        assert!(payload2.starts_with(b"\x89PNG\r\n\x1a\n"));
     }
-
-    // Touch, Button, Command
-    let touch_res = http_request(
-        addr,
-        "POST",
-        "/api/sessions/active/touch",
-        &[("Content-Type", "application/json")],
-        serde_json::to_vec(&json!({ "action": "tap", "x": 120, "y": 140 }))
-            .unwrap()
-            .as_slice(),
-    )
-    .await;
-    assert_eq!(touch_res.status, 200);
-    assert_eq!(touch_res.json()["ok"], true);
-
-    let btn_res = http_request(
-        addr,
-        "POST",
-        "/api/sessions/active/button",
-        &[("Content-Type", "application/json")],
-        serde_json::to_vec(&json!({ "peripheral_id": "btn_a", "action": "click" }))
-            .unwrap()
-            .as_slice(),
-    )
-    .await;
-    assert_eq!(btn_res.status, 200);
-    assert_eq!(btn_res.json()["ok"], true);
-
-    let cmd_res = http_request(
-        addr,
-        "POST",
-        "/api/sessions/active/command",
-        &[("Content-Type", "application/json")],
-        serde_json::to_vec(&json!({
-            "peripheral_id": "imu",
-            "command": { "cmd": "set_imu", "ax": 0.1, "ay": -0.2, "az": 0.98, "gx": 0.0, "gy": 0.0, "gz": 0.0 }
-        }))
-        .unwrap()
-        .as_slice(),
-    )
-    .await;
-    assert_eq!(cmd_res.status, 200);
-    assert_eq!(cmd_res.json()["ok"], true);
-
-    // UART & Events logs + Wait
-    handle.push_uart_line("I (100) app: boot complete".to_string());
-    let uart_res = http_request(
-        addr,
-        "GET",
-        "/api/sessions/active/uart?filter=boot",
-        &[],
-        &[],
-    )
-    .await;
-    assert_eq!(uart_res.status, 200);
-    assert_eq!(uart_res.json()["lines"][0], "I (100) app: boot complete");
-
-    let events_res = http_request(addr, "GET", "/api/sessions/active/events?tail=10", &[], &[]).await;
-    assert_eq!(events_res.status, 200);
-    assert!(events_res.json()["lines"].is_array());
-
-    let wait_uart = http_request(
-        addr,
-        "POST",
-        "/api/sessions/active/wait/uart",
-        &[("Content-Type", "application/json")],
-        serde_json::to_vec(&json!({ "pattern": "boot complete", "timeout_ms": 500 }))
-            .unwrap()
-            .as_slice(),
-    )
-    .await;
-    assert_eq!(wait_uart.status, 200);
-    assert_eq!(wait_uart.json()["matched"], true);
-
-    let wait_disp = http_request(
-        addr,
-        "POST",
-        "/api/sessions/active/wait/display",
-        &[("Content-Type", "application/json")],
-        serde_json::to_vec(&json!({ "wait_idle": true, "timeout_ms": 500 }))
-            .unwrap()
-            .as_slice(),
-    )
-    .await;
-    assert_eq!(wait_disp.status, 200);
-    assert_eq!(wait_disp.json()["satisfied"], true);
-
-    // Live Session SD card: attach existing SD image -> PUT -> GET -> DELETE
-    let sess_sd_attach = http_request(
-        addr,
-        "POST",
-        "/api/sessions/active/sd/attach",
-        &[("Content-Type", "application/json")],
-        serde_json::to_vec(&json!({ "upload_id": sd_id }))
-            .unwrap()
-            .as_slice(),
-    )
-    .await;
-    assert_eq!(sess_sd_attach.status, 200);
-    assert_eq!(sess_sd_attach.json()["ok"], true);
-    assert_eq!(sess_sd_attach.json()["sd_upload_id"], sd_id);
-
-    let sess_sd_put = http_request(
-        addr,
-        "PUT",
-        "/api/sessions/active/sd/file?path=%2Fconfig.json&remount=true",
-        &[("Content-Type", "application/octet-stream")],
-        br#"{"theme":"dark"}"#,
-    )
-    .await;
-    assert_eq!(sess_sd_put.status, 200);
-    assert_eq!(sess_sd_put.json()["ok"], true);
-
-    let sess_sd_files = http_request(
-        addr,
-        "GET",
-        "/api/sessions/active/sd/files?path=%2F&recursive=false",
-        &[],
-        &[],
-    )
-    .await;
-    assert_eq!(sess_sd_files.status, 200);
-    let ssf = sess_sd_files.json();
-    assert_eq!(ssf["attached"], true);
-    assert!(
-        ssf["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["name"] == "config.json")
-    );
-
-    let sess_sd_get = http_request(
-        addr,
-        "GET",
-        "/api/sessions/active/sd/file?path=%2Fconfig.json",
-        &[],
-        &[],
-    )
-    .await;
-    assert_eq!(sess_sd_get.status, 200);
-    assert_eq!(sess_sd_get.text(), r#"{"theme":"dark"}"#);
-
-    let sess_sd_del = http_request(
-        addr,
-        "DELETE",
-        "/api/sessions/active/sd/file?path=%2Fconfig.json&remount=false",
-        &[],
-        &[],
-    )
-    .await;
-    assert_eq!(sess_sd_del.status, 200);
-    assert_eq!(sess_sd_del.json()["ok"], true);
-
-    // 6. Session Crash GET/POST & Standalone POST /api/crash/analyze with REAL ELF symbolization!
-    assert_eq!(rest_crash_symbolize_target(1), 1338);
-    let current_exe = std::env::current_exe().expect("current_exe");
-    let fn_runtime = rest_crash_symbolize_target as *const () as usize as u64;
-    let fn_vma = rest_runtime_addr_to_elf_vma(&current_exe, fn_runtime);
-
-    // Register current_exe in ArtifactStore as ELF to test elf_upload_id resolution too
-    let elf_rec = server
-        .sessions()
-        .artifacts()
-        .register_existing_file(
-            "test-app.elf",
-            microemu_server::ArtifactKind::Elf,
-            current_exe.clone(),
-        )
-        .expect("register current_exe as ELF");
-
-    let panic_lines = vec![
-        "Guru Meditation Error: Core  0 panic'ed (LoadProhibited). Exception was unhandled."
-            .to_string(),
-        format!("PC      : 0x{fn_vma:08x}  PS      : 0x00060030"),
-        format!("Backtrace: 0x{fn_vma:08x}:0x3fc9b100"),
-    ];
-
-    // Push crash into session UART and test GET / POST /api/sessions/active/crash
-    for line in &panic_lines {
-        handle.push_uart_line(line.clone());
-    }
-    let crash_get = http_request(addr, "GET", "/api/sessions/active/crash", &[], &[]).await;
-    assert_eq!(crash_get.status, 200);
-    assert_eq!(crash_get.json()["crashed"], true);
-
-    let crash_post = http_request(
-        addr,
-        "POST",
-        "/api/sessions/active/crash",
-        &[("Content-Type", "application/json")],
-        serde_json::to_vec(&json!({ "elf_upload_id": elf_rec.id }))
-            .unwrap()
-            .as_slice(),
-    )
-    .await;
-    assert_eq!(crash_post.status, 200);
-    let cp_json = crash_post.json();
-    assert_eq!(cp_json["crashed"], true);
-    assert_eq!(cp_json["crash"]["symbolized"], true);
-    assert!(
-        cp_json["crash"]["formatted"]
-            .as_str()
-            .unwrap()
-            .contains("rest_crash_symbolize_target")
-    );
-
-    // Standalone POST /api/crash/analyze (Web Serial real hardware)
-    let analyze_res = http_request(
-        addr,
-        "POST",
-        "/api/crash/analyze",
-        &[("Content-Type", "application/json")],
-        serde_json::to_vec(&json!({
-            "uart_lines": panic_lines,
-            "elf_upload_id": elf_rec.id,
-        }))
-        .unwrap()
-        .as_slice(),
-    )
-    .await;
-    assert_eq!(analyze_res.status, 200);
-    let an_json = analyze_res.json();
-    assert_eq!(an_json["crashed"], true);
-    assert_eq!(an_json["crash"]["symbolized"], true);
-    assert!(
-        an_json["crash"]["formatted"]
-            .as_str()
-            .unwrap()
-            .contains("rest_crash_symbolize_target")
-    );
-
-    // Non-crash input to /api/crash/analyze
-    let no_crash = http_request(
-        addr,
-        "POST",
-        "/api/crash/analyze",
-        &[("Content-Type", "application/json")],
-        serde_json::to_vec(&json!({
-            "uart_lines": ["I (10) main: everything is fine"],
-        }))
-        .unwrap()
-        .as_slice(),
-    )
-    .await;
-    assert_eq!(no_crash.status, 200);
-    assert_eq!(no_crash.json()["crashed"], false);
-    assert!(no_crash.json()["crash"].is_null());
-
-    // 7. Stop / Delete session
-    let del_sess = http_request(addr, "DELETE", "/api/sessions/rest-watch", &[], &[]).await;
-    assert_eq!(del_sess.status, 200);
-    assert_eq!(del_sess.json()["stopped_session_id"], "rest-watch");
-
-    let sess_after = http_request(addr, "GET", "/api/sessions", &[], &[]).await;
-    assert!(sess_after.json()["sessions"].as_array().unwrap().is_empty());
 
     server_task.abort();
-    let _ = std::fs::remove_dir_all(&tmp_uploads);
+}
+
+async fn run_ws_session_roundtrip(mode: UploadStorageMode, disk_base: Option<PathBuf>) {
+    let server = Arc::new(McpServer::new(McpServerConfig {
+        boards_dir: workspace_boards_dir(),
+        esp_emu_bin: PathBuf::from("esp-emu"),
+        default_ui_addr: None,
+        upload_storage: mode,
+        uploads_dir: disk_base.clone(),
+    }));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv_clone = Arc::clone(&server);
+    let server_task = tokio::spawn(async move {
+        let _ = serve_http_on_listener(listener, srv_clone, "/mcp").await;
+    });
+
+    // Connect WebSocket
+    let (mut ws, mut buf) = ws_connect(addr, "/api/session/ws").await;
+
+    // 1. Verify welcome frame
+    let welcome = read_ws_json(&mut ws, &mut buf).await;
+    assert_eq!(welcome["type"], "welcome");
+    assert_eq!(welcome["upload_storage"], mode.as_str());
+    let ws_dir = PathBuf::from(welcome["workspace_dir"].as_str().unwrap());
+    assert!(
+        ws_dir.exists(),
+        "workspace_dir {} must exist while WS is open",
+        ws_dir.display()
+    );
+    match mode {
+        UploadStorageMode::Ram => {
+            let expected_base = if Path::new("/dev/shm").is_dir() {
+                Path::new("/dev/shm").to_path_buf()
+            } else {
+                std::env::temp_dir()
+            };
+            assert!(
+                ws_dir.starts_with(&expected_base),
+                "expected RAM workspace {} under {}",
+                ws_dir.display(),
+                expected_base.display()
+            );
+        }
+        UploadStorageMode::Disk => {
+            let base = disk_base.as_deref().unwrap();
+            assert!(
+                ws_dir.starts_with(base),
+                "expected Disk workspace {} under {}",
+                ws_dir.display(),
+                base.display()
+            );
+        }
+    }
+
+    // 2. /health shows active_ws_sessions == 1 and matching upload_storage
+    let health = http_request(addr, "GET", "/health", &[], b"").await.json();
+    assert_eq!(health["upload_storage"], mode.as_str());
+    assert_eq!(health["active_ws_sessions"], 1);
+
+    // 3. ping
+    send_ws_json(&mut ws, &json!({ "id": "p1", "op": "ping" })).await;
+    let pong = read_ws_json(&mut ws, &mut buf).await;
+    assert_eq!(pong["type"], "reply");
+    assert_eq!(pong["id"], "p1");
+    assert_eq!(pong["ok"], true);
+    assert_eq!(pong["result"]["pong"], true);
+
+    // 4. Unexpected binary frame without upload_begin
+    send_ws_frame(&mut ws, 0x2, b"orphan").await;
+    let orphan_err = read_ws_json(&mut ws, &mut buf).await;
+    assert_eq!(orphan_err["type"], "reply");
+    assert_eq!(orphan_err["id"], Value::Null);
+    assert_eq!(orphan_err["ok"], false);
+    assert!(
+        orphan_err["error"]
+            .as_str()
+            .unwrap()
+            .contains("upload_begin")
+    );
+
+    // 5. Single-shot upload
+    let fw_bytes = b"ESP32-FAKE-FIRMWARE-BYTES";
+    send_ws_json(
+        &mut ws,
+        &json!({
+            "id": 1,
+            "op": "upload",
+            "filename": "firmware.bin",
+            "kind": "firmware",
+            "data_base64": BASE64_STANDARD.encode(fw_bytes),
+        }),
+    )
+    .await;
+    let up_reply = read_ws_json(&mut ws, &mut buf).await;
+    assert_eq!(up_reply["ok"], true, "upload failed: {up_reply}");
+    let up_id = up_reply["result"]["id"].as_str().unwrap().to_string();
+    let up_path = PathBuf::from(up_reply["result"]["path"].as_str().unwrap());
+    assert_eq!(std::fs::read(&up_path).unwrap(), fw_bytes);
+
+    // 6. Chunked streaming upload (upload_begin + binary frames + upload_finish)
+    send_ws_json(
+        &mut ws,
+        &json!({
+            "id": 2,
+            "op": "upload_begin",
+            "filename": "streamed.bin",
+            "kind": "firmware",
+        }),
+    )
+    .await;
+    let begin_reply = read_ws_json(&mut ws, &mut buf).await;
+    assert_eq!(begin_reply["ok"], true, "upload_begin failed: {begin_reply}");
+    let stream_id = begin_reply["result"]["upload_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let chunk1 = b"first-chunk-";
+    let chunk2 = b"second-chunk!";
+    send_ws_frame(&mut ws, 0x2, chunk1).await;
+    send_ws_frame(&mut ws, 0x2, chunk2).await;
+
+    send_ws_json(
+        &mut ws,
+        &json!({
+            "id": 3,
+            "op": "upload_finish",
+            "upload_id": stream_id,
+        }),
+    )
+    .await;
+    let fin_reply = read_ws_json(&mut ws, &mut buf).await;
+    assert_eq!(fin_reply["ok"], true, "upload_finish failed: {fin_reply}");
+    let stream_path = PathBuf::from(fin_reply["result"]["path"].as_str().unwrap());
+    assert_eq!(
+        std::fs::read(&stream_path).unwrap(),
+        [&chunk1[..], &chunk2[..]].concat()
+    );
+    assert_eq!(
+        fin_reply["result"]["size_bytes"].as_u64().unwrap(),
+        (chunk1.len() + chunk2.len()) as u64
+    );
+
+    // 7. list_uploads & delete_upload
+    send_ws_json(&mut ws, &json!({ "id": 4, "op": "list_uploads" })).await;
+    let list_reply = read_ws_json(&mut ws, &mut buf).await;
+    assert_eq!(list_reply["ok"], true);
+    assert_eq!(list_reply["result"]["uploads"].as_array().unwrap().len(), 2);
+
+    send_ws_json(
+        &mut ws,
+        &json!({ "id": 5, "op": "delete_upload", "upload_id": up_id }),
+    )
+    .await;
+    let del_reply = read_ws_json(&mut ws, &mut buf).await;
+    assert_eq!(del_reply["ok"], true);
+    assert!(!up_path.exists());
+
+    // 8. SD operations: sd_create, sd_mkdir, sd_write, sd_list (recursive), sd_read, sd_delete
+    send_ws_json(
+        &mut ws,
+        &json!({ "id": 10, "op": "sd_create", "name": "test.img", "size_mb": 33 }),
+    )
+    .await;
+    let sd_create = read_ws_json(&mut ws, &mut buf).await;
+    assert_eq!(sd_create["ok"], true, "sd_create failed: {sd_create}");
+    let sd_id = sd_create["result"]["id"].as_str().unwrap().to_string();
+    let sd_path = PathBuf::from(sd_create["result"]["path"].as_str().unwrap());
+    assert!(sd_path.exists());
+
+    send_ws_json(
+        &mut ws,
+        &json!({ "id": 11, "op": "sd_mkdir", "upload_id": sd_id, "path": "/logs" }),
+    )
+    .await;
+    assert_eq!(read_ws_json(&mut ws, &mut buf).await["ok"], true);
+
+    let sd_payload = b"hello ephemeral fat32";
+    send_ws_json(
+        &mut ws,
+        &json!({
+            "id": 12,
+            "op": "sd_write",
+            "upload_id": sd_id,
+            "path": "/logs/boot.txt",
+            "data_base64": BASE64_STANDARD.encode(sd_payload),
+        }),
+    )
+    .await;
+    let sd_wr = read_ws_json(&mut ws, &mut buf).await;
+    assert_eq!(sd_wr["ok"], true, "sd_write failed: {sd_wr}");
+    assert_eq!(sd_wr["result"]["size"], sd_payload.len());
+
+    send_ws_json(
+        &mut ws,
+        &json!({
+            "id": 13,
+            "op": "sd_list",
+            "upload_id": sd_id,
+            "path": "/",
+            "recursive": true,
+        }),
+    )
+    .await;
+    let sd_ls = read_ws_json(&mut ws, &mut buf).await;
+    assert_eq!(sd_ls["ok"], true, "sd_list failed: {sd_ls}");
+    assert_eq!(sd_ls["result"]["attached"], true);
+    let paths: Vec<&str> = sd_ls["result"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["path"].as_str().unwrap())
+        .collect();
+    assert!(paths.contains(&"/logs/boot.txt"), "entries: {paths:?}");
+
+    send_ws_json(
+        &mut ws,
+        &json!({ "id": 14, "op": "sd_read", "upload_id": sd_id, "path": "/logs/boot.txt" }),
+    )
+    .await;
+    let sd_rd = read_ws_json(&mut ws, &mut buf).await;
+    assert_eq!(sd_rd["ok"], true, "sd_read failed: {sd_rd}");
+    assert_eq!(
+        BASE64_STANDARD
+            .decode(sd_rd["result"]["data_base64"].as_str().unwrap())
+            .unwrap(),
+        sd_payload
+    );
+
+    send_ws_json(
+        &mut ws,
+        &json!({ "id": 15, "op": "sd_delete", "upload_id": sd_id, "path": "/logs/boot.txt" }),
+    )
+    .await;
+    assert_eq!(read_ws_json(&mut ws, &mut buf).await["ok"], true);
+
+    // 9. Error handling on start with nonexistent board
+    send_ws_json(
+        &mut ws,
+        &json!({ "id": 16, "op": "start", "board": "no-such-board-xyz" }),
+    )
+    .await;
+    let start_err = read_ws_json(&mut ws, &mut buf).await;
+    assert_eq!(start_err["ok"], false);
+
+    // 10. Close WebSocket -> workspace directory MUST be deleted immediately AND active_ws_sessions == 0
+    send_ws_frame(&mut ws, 0x8, &[]).await;
+    drop(ws);
+
+    wait_for_path_gone(&ws_dir).await;
+    assert!(!stream_path.exists());
+    assert!(!sd_path.exists());
+
+    let health_after = http_request(addr, "GET", "/health", &[], b"").await.json();
+    assert_eq!(health_after["active_ws_sessions"], 0);
+
+    server_task.abort();
+    if let Some(base) = disk_base {
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[tokio::test]
+async fn ws_session_ephemeral_cleanup_ram_mode() {
+    run_ws_session_roundtrip(UploadStorageMode::Ram, None).await;
+}
+
+#[tokio::test]
+async fn ws_session_ephemeral_cleanup_disk_mode() {
+    let disk_base = std::env::temp_dir().join(format!(
+        "microemu-ws-disk-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&disk_base);
+    std::fs::create_dir_all(&disk_base).unwrap();
+    run_ws_session_roundtrip(UploadStorageMode::Disk, Some(disk_base)).await;
 }

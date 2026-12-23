@@ -4,14 +4,15 @@ use microemu_config::{load_board_file, parse_board_toml, validate_board};
 use microemu_core::CpuBackendRegistry;
 use microemu_machine::Machine;
 use microemu_server::{
-    McpServer, McpServerConfig, SKILL_MD, serve_http_on_listener, serve_mcp_http_on_listener, serve_stdio_io,
+    McpServer, McpServerConfig, SKILL_MD, UploadStorageMode, serve_http_on_listener,
+    serve_mcp_http_on_listener, serve_mcp_http_on_listener_with_shutdown, serve_stdio_io,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
@@ -52,6 +53,7 @@ async fn stdio_protocol_tools_resources_prompts_and_offline_session() {
         boards_dir: workspace_boards_dir(),
         esp_emu_bin: PathBuf::from("esp-emu"),
         default_ui_addr: None,
+        upload_storage: UploadStorageMode::Ram,
         uploads_dir: None,
     }));
 
@@ -553,11 +555,12 @@ async fn http_request(
 }
 
 #[tokio::test]
-async fn http_streamable_legacy_sse_health_and_skill_endpoints() {
+async fn http_streamable_health_and_skill_endpoints() {
     let server = Arc::new(McpServer::new(McpServerConfig {
         boards_dir: workspace_boards_dir(),
         esp_emu_bin: PathBuf::from("esp-emu"),
         default_ui_addr: None,
+        upload_storage: UploadStorageMode::Ram,
         uploads_dir: None,
     }));
     server
@@ -577,6 +580,9 @@ async fn http_streamable_legacy_sse_health_and_skill_endpoints() {
     let hval: Value = serde_json::from_slice(&health.body).unwrap();
     assert_eq!(hval["status"], "ok");
     assert_eq!(hval["service"], "microemu-server");
+    assert_eq!(hval["upload_storage"], "ram");
+    assert_eq!(hval["active_ws_sessions"], 0);
+    assert_eq!(hval["mcp_http_sessions"], 0);
     assert_eq!(hval["session_count"], 1);
 
     // 2. GET /skill and GET /SKILL.md
@@ -670,14 +676,12 @@ async fn http_streamable_legacy_sse_health_and_skill_endpoints() {
         "params": { "name": "screenshot", "arguments": {} }
     }))
     .unwrap();
+    // Stateless call (no Mcp-Session-Id) targets base_server owning http-watch.
     let shot_resp = http_request(
         addr,
         "POST",
         "/mcp",
-        &[
-            ("Content-Type", "application/json"),
-            ("Mcp-Session-Id", &mcp_sid),
-        ],
+        &[("Content-Type", "application/json")],
         &shot_call,
     )
     .await;
@@ -747,80 +751,13 @@ async fn http_streamable_legacy_sse_health_and_skill_endpoints() {
     assert_eq!(stateless_resp.status, 200);
     assert!(!stateless_resp.headers.contains_key("mcp-session-id"));
 
-    // 7. Legacy SSE: GET /sse + POST /messages?sessionId=<id>
-    let mut sse_stream = TcpStream::connect(addr).await.expect("connect /sse");
-    sse_stream
-        .write_all(b"GET /sse HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\n\r\n")
-        .await
-        .unwrap();
-    sse_stream.flush().await.unwrap();
-
-    let mut sse_reader = BufReader::new(sse_stream);
-    let mut line = String::new();
-    // Read HTTP response headers until blank line.
-    let mut status_ok = false;
-    loop {
-        line.clear();
-        sse_reader.read_line(&mut line).await.unwrap();
-        if line.starts_with("HTTP/1.1 200") {
-            status_ok = true;
-        }
-        if line == "\r\n" || line == "\n" {
-            break;
-        }
-    }
-    assert!(status_ok, "expected 200 OK on /sse");
-
-    // Read SSE lines until we receive the `endpoint` data line (skipping chunked framing lines).
-    let mut endpoint_path = None;
-    for _ in 0..16 {
-        line.clear();
-        sse_reader.read_line(&mut line).await.unwrap();
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("data:") {
-            let candidate = rest.trim();
-            if candidate.starts_with("/messages?sessionId=") {
-                endpoint_path = Some(candidate.to_string());
-                break;
-            }
-        }
-    }
-    let endpoint = endpoint_path.expect("legacy SSE endpoint event");
-
-    // Send a JSON-RPC ping to POST /messages?sessionId=...
-    let ping_body = serde_json::to_vec(&json!({
-        "jsonrpc": "2.0",
-        "id": 99,
-        "method": "ping"
-    }))
-    .unwrap();
-    let msg_resp = http_request(
-        addr,
-        "POST",
-        &endpoint,
-        &[("Content-Type", "application/json")],
-        &ping_body,
-    )
-    .await;
-    assert_eq!(msg_resp.status, 202);
-
-    // Read the JSON-RPC response pushed back over the SSE stream.
-    let mut sse_msg = None;
-    for _ in 0..16 {
-        line.clear();
-        sse_reader.read_line(&mut line).await.unwrap();
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("data:") {
-            let payload = rest.trim();
-            if let Ok(v) = serde_json::from_str::<Value>(payload) {
-                sse_msg = Some(v);
-                break;
-            }
-        }
-    }
-    let received = sse_msg.expect("legacy SSE JSON-RPC message event");
-    assert_eq!(received["id"], 99);
-    assert_eq!(received["result"], json!({}));
+    // 7. SSE endpoints must not exist: /sse and /messages return 404, GET /mcp returns 405
+    let sse_resp = http_request(addr, "GET", "/sse", &[], &[]).await;
+    assert_eq!(sse_resp.status, 404);
+    let msg_resp = http_request(addr, "POST", "/messages?sessionId=test", &[], &[]).await;
+    assert_eq!(msg_resp.status, 404);
+    let get_mcp = http_request(addr, "GET", "/mcp", &[], &[]).await;
+    assert_eq!(get_mcp.status, 405);
 
     server_task.abort();
 }
@@ -882,6 +819,7 @@ async fn monotonic_uart_cursor_across_wrap_and_wait_for_uart_next_line() {
         boards_dir: workspace_boards_dir(),
         esp_emu_bin: PathBuf::from("esp-emu"),
         default_ui_addr: None,
+        upload_storage: UploadStorageMode::Ram,
         uploads_dir: None,
     }));
 
@@ -1007,6 +945,7 @@ async fn jsonrpc_missing_method_and_response_objects_and_duplicate_session_id() 
         boards_dir: workspace_boards_dir(),
         esp_emu_bin: PathBuf::from("esp-emu"),
         default_ui_addr: None,
+        upload_storage: UploadStorageMode::Ram,
         uploads_dir: None,
     });
 
@@ -1098,6 +1037,7 @@ async fn get_crash_report_resymbolize_and_session_summary_crash_fields() {
         boards_dir: workspace_boards_dir(),
         esp_emu_bin: PathBuf::from("esp-emu"),
         default_ui_addr: None,
+        upload_storage: UploadStorageMode::Ram,
         uploads_dir: None,
     }));
 
@@ -1244,6 +1184,7 @@ async fn mcp_sd_card_tools_on_offline_session() {
         boards_dir: workspace_boards_dir(),
         esp_emu_bin: PathBuf::from("esp-emu"),
         default_ui_addr: None,
+        upload_storage: UploadStorageMode::Disk,
         uploads_dir: Some(tmp_uploads.clone()),
     }));
 
@@ -1413,6 +1354,7 @@ async fn mcp_only_http_router_omits_webui_and_rest_api() {
         boards_dir: workspace_boards_dir(),
         esp_emu_bin: PathBuf::from("esp-emu"),
         default_ui_addr: None,
+        upload_storage: UploadStorageMode::Ram,
         uploads_dir: None,
     }));
 
@@ -1477,4 +1419,255 @@ async fn mcp_only_http_router_omits_webui_and_rest_api() {
     }
 
     task.abort();
+}
+
+
+#[tokio::test]
+async fn http_mcp_delete_cleans_up_workspace_disk_and_ram() {
+    // 1. Disk mode: DELETE /mcp removes the session's ephemeral workspace dir under uploads_dir.
+    let disk_base = std::env::temp_dir().join(format!(
+        "microemu-mcp-http-disk-cleanup-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&disk_base);
+    std::fs::create_dir_all(&disk_base).unwrap();
+
+    let server_disk = Arc::new(McpServer::new(McpServerConfig {
+        boards_dir: workspace_boards_dir(),
+        esp_emu_bin: PathBuf::from("esp-emu"),
+        default_ui_addr: None,
+        upload_storage: UploadStorageMode::Disk,
+        uploads_dir: Some(disk_base.clone()),
+    }));
+    let base_dir_disk = server_disk.sessions().workspace_dir().to_path_buf();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let srv_clone = Arc::clone(&server_disk);
+    let task = tokio::spawn(async move {
+        let _ = serve_mcp_http_on_listener_with_shutdown(listener, srv_clone, "/mcp", async {
+            let _ = rx.await;
+        })
+        .await;
+    });
+
+    let init_req = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": { "protocolVersion": "2025-03-26" }
+    }))
+    .unwrap();
+    let init_resp = http_request(
+        addr,
+        "POST",
+        "/mcp",
+        &[("Content-Type", "application/json")],
+        &init_req,
+    )
+    .await;
+    assert_eq!(init_resp.status, 200);
+    let sid = init_resp.headers.get("mcp-session-id").unwrap().clone();
+
+    let session_dirs: Vec<PathBuf> = std::fs::read_dir(&disk_base)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p != &base_dir_disk)
+        .collect();
+    assert_eq!(session_dirs.len(), 1, "expected 1 session workspace dir: {session_dirs:?}");
+    let session_dir = session_dirs[0].clone();
+    // Drop a sentinel file inside the session workspace to verify recursive deletion.
+    let sentinel = session_dir.join("sentinel.img");
+    std::fs::write(&sentinel, b"sd-image-data").unwrap();
+
+    let health = http_request(addr, "GET", "/health", &[], b"").await;
+    let hval: Value = serde_json::from_slice(&health.body).unwrap();
+    assert_eq!(hval["upload_storage"], "disk");
+    assert_eq!(hval["mcp_http_sessions"], 1);
+
+    // DELETE /mcp must remove the session workspace and sentinel file.
+    let del = http_request(addr, "DELETE", "/mcp", &[("Mcp-Session-Id", &sid)], b"").await;
+    assert_eq!(del.status, 200);
+    assert!(!session_dir.exists(), "disk session dir still exists after DELETE /mcp");
+    assert!(!sentinel.exists(), "sentinel file still exists after DELETE /mcp");
+
+    let health_after = http_request(addr, "GET", "/health", &[], b"").await;
+    let hval_after: Value = serde_json::from_slice(&health_after.body).unwrap();
+    assert_eq!(hval_after["mcp_http_sessions"], 0);
+
+    // Graceful shutdown must also delete a second still-open session workspace AND base workspace.
+    let init2 = http_request(
+        addr,
+        "POST",
+        "/mcp",
+        &[("Content-Type", "application/json")],
+        &init_req,
+    )
+    .await;
+    assert_eq!(init2.status, 200);
+    let session_dirs_2: Vec<PathBuf> = std::fs::read_dir(&disk_base)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p != &base_dir_disk)
+        .collect();
+    assert_eq!(session_dirs_2.len(), 1);
+    let session_dir_2 = session_dirs_2[0].clone();
+
+    let _ = tx.send(());
+    task.await.unwrap();
+    assert!(!session_dir_2.exists(), "active session dir survived graceful shutdown");
+    assert!(!base_dir_disk.exists(), "base server dir survived graceful shutdown");
+    let _ = std::fs::remove_dir_all(&disk_base);
+
+    // 2. RAM mode: verify base server workspace is under /dev/shm and deleted on shutdown,
+    //    and DELETE /mcp removes the session (exact RAM per-session dir deletion is also
+    //    verified deterministically by transport::tests::delete_mcp_cleans_exact_ram_workspace).
+    let ram_base = if Path::new("/dev/shm").is_dir() {
+        PathBuf::from("/dev/shm")
+    } else {
+        std::env::temp_dir()
+    };
+    let server_ram = Arc::new(McpServer::new(McpServerConfig {
+        boards_dir: workspace_boards_dir(),
+        esp_emu_bin: PathBuf::from("esp-emu"),
+        default_ui_addr: None,
+        upload_storage: UploadStorageMode::Ram,
+        uploads_dir: None,
+    }));
+    let base_ram_dir = server_ram.sessions().workspace_dir().to_path_buf();
+    assert!(
+        base_ram_dir.starts_with(&ram_base),
+        "expected RAM base dir {} under {}",
+        base_ram_dir.display(),
+        ram_base.display()
+    );
+
+    let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr2 = listener2.local_addr().unwrap();
+    let (tx2, rx2) = tokio::sync::oneshot::channel::<()>();
+    let srv_ram = Arc::clone(&server_ram);
+    let task2 = tokio::spawn(async move {
+        let _ = serve_mcp_http_on_listener_with_shutdown(listener2, srv_ram, "/mcp", async {
+            let _ = rx2.await;
+        })
+        .await;
+    });
+
+    let init_ram = http_request(
+        addr2,
+        "POST",
+        "/mcp",
+        &[("Content-Type", "application/json")],
+        &init_req,
+    )
+    .await;
+    assert_eq!(init_ram.status, 200);
+    let sid_ram = init_ram.headers.get("mcp-session-id").unwrap().clone();
+
+    let h_ram = http_request(addr2, "GET", "/health", &[], b"").await;
+    let hv_ram: Value = serde_json::from_slice(&h_ram.body).unwrap();
+    assert_eq!(hv_ram["upload_storage"], "ram");
+    assert_eq!(hv_ram["mcp_http_sessions"], 1);
+
+    let del_ram = http_request(addr2, "DELETE", "/mcp", &[("Mcp-Session-Id", &sid_ram)], b"").await;
+    assert_eq!(del_ram.status, 200);
+
+    let h_ram_after = http_request(addr2, "GET", "/health", &[], b"").await;
+    let hv_ram_after: Value = serde_json::from_slice(&h_ram_after.body).unwrap();
+    assert_eq!(hv_ram_after["mcp_http_sessions"], 0);
+
+    let _ = tx2.send(());
+    task2.await.unwrap();
+    assert!(!base_ram_dir.exists(), "RAM base workspace dir survived graceful shutdown");
+}
+
+#[tokio::test]
+async fn stdio_mcp_eof_and_stop_session_delete_ephemeral_files() {
+    // 1. Verify stop_session removes the session's virtual SD image file.
+    let server_stop = Arc::new(McpServer::new(McpServerConfig {
+        boards_dir: workspace_boards_dir(),
+        esp_emu_bin: PathBuf::from("esp-emu"),
+        default_ui_addr: None,
+        upload_storage: UploadStorageMode::Ram,
+        uploads_dir: None,
+    }));
+    server_stop
+        .attach_offline_session(Some("sd-stop".to_string()), build_offline_stopwatch())
+        .await
+        .unwrap();
+    let wr = server_stop
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "sd_write_file",
+                "arguments": {
+                    "session_id": "sd-stop",
+                    "path": "/hello.txt",
+                    "content": "cleanup-me"
+                }
+            }
+        }))
+        .await
+        .unwrap();
+    let wr_body: Value = serde_json::from_str(wr["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let sd_path = PathBuf::from(wr_body["sd_image"].as_str().unwrap());
+    assert!(sd_path.exists());
+
+    server_stop
+        .sessions()
+        .stop_session(Some("sd-stop"))
+        .await
+        .unwrap();
+    assert!(!sd_path.exists(), "SD image must be deleted when stop_session finishes");
+    server_stop.shutdown().await;
+
+    // 2. Verify stdio EOF shuts down sessions and deletes the entire workspace dir.
+    let server = Arc::new(McpServer::new(McpServerConfig {
+        boards_dir: workspace_boards_dir(),
+        esp_emu_bin: PathBuf::from("esp-emu"),
+        default_ui_addr: None,
+        upload_storage: UploadStorageMode::Ram,
+        uploads_dir: None,
+    }));
+    let ws_dir = server.sessions().workspace_dir().to_path_buf();
+    assert!(ws_dir.exists());
+
+    server
+        .attach_offline_session(Some("stdio-sd".to_string()), build_offline_stopwatch())
+        .await
+        .unwrap();
+    let wr2 = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "sd_write_file",
+                "arguments": {
+                    "session_id": "stdio-sd",
+                    "path": "/eof.txt",
+                    "content": "delete-on-eof"
+                }
+            }
+        }))
+        .await
+        .unwrap();
+    let wr2_body: Value =
+        serde_json::from_str(wr2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let eof_sd_path = PathBuf::from(wr2_body["sd_image"].as_str().unwrap());
+    assert!(eof_sd_path.exists());
+
+    let replies = run_stdio_exchange(
+        Arc::clone(&server),
+        &[json!({ "jsonrpc": "2.0", "id": 3, "method": "ping" })],
+    )
+    .await;
+    assert_eq!(replies.len(), 1);
+    assert!(!eof_sd_path.exists(), "SD image must be deleted on stdio EOF");
+    assert!(!ws_dir.exists(), "workspace dir must be deleted on stdio EOF");
 }

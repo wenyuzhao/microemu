@@ -6,6 +6,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use microemu_machine::Machine;
 use serde_json::{Value, json};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub const PROTOCOL_VERSION_LATEST: &str = "2025-03-26";
 pub const PROTOCOL_VERSION_LEGACY: &str = "2024-11-05";
@@ -20,17 +22,29 @@ const ERR_INTERNAL: i64 = -32603;
 /// Core transport-independent MCP JSON-RPC 2.0 server.
 pub struct McpServer {
     sessions: SessionManager,
+    active_ws_sessions: Arc<AtomicUsize>,
 }
 
 impl McpServer {
     pub fn new(config: McpServerConfig) -> Self {
         Self {
             sessions: SessionManager::new(config),
+            active_ws_sessions: Arc::new(AtomicUsize::new(0)),
         }
     }
 
     pub fn sessions(&self) -> &SessionManager {
         &self.sessions
+    }
+
+    /// Shared counter tracking active connection-scoped WebSocket sessions.
+    pub fn active_ws_sessions(&self) -> &Arc<AtomicUsize> {
+        &self.active_ws_sessions
+    }
+
+    /// Current number of active connection-scoped WebSocket sessions.
+    pub fn active_ws_session_count(&self) -> usize {
+        self.active_ws_sessions.load(Ordering::Relaxed)
     }
 
     /// Attach an offline `Machine` as a managed session (useful for tests & offline inspection).

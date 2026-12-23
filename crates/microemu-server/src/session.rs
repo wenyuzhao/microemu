@@ -1,4 +1,4 @@
-use crate::uploads::ArtifactStore;
+use crate::uploads::{ArtifactStore, UploadStorageMode};
 use anyhow::{Context, Result, anyhow, bail};
 use microemu_config::{
     BoardConfig, StorageConfig, discover_boards, load_board_file, parse_board_toml,
@@ -26,8 +26,10 @@ pub struct McpServerConfig {
     /// Optional default bind address for spawning the Web UI alongside MCP sessions.
     /// `None`, `""`, or `"none"` disables automatic Web UI spawning unless requested per session.
     pub default_ui_addr: Option<String>,
-    /// Optional directory for uploaded artifacts, saved board TOMLs, and virtual SD images.
-    /// Defaults to `<temp_dir>/microemu-uploads-<pid>`.
+    /// Backing storage medium for uploaded artifacts and virtual SD images (`ram` or `disk`).
+    pub upload_storage: UploadStorageMode,
+    /// Optional base directory for disk-backed ephemeral workspaces when `upload_storage == Disk`.
+    /// Defaults to `<temp_dir>/microemu-uploads`.
     pub uploads_dir: Option<PathBuf>,
 }
 
@@ -37,6 +39,7 @@ impl Default for McpServerConfig {
             boards_dir: PathBuf::from("boards"),
             esp_emu_bin: PathBuf::from("esp-emu"),
             default_ui_addr: None,
+            upload_storage: UploadStorageMode::Ram,
             uploads_dir: None,
         }
     }
@@ -296,15 +299,23 @@ pub struct SessionManager {
 
 impl SessionManager {
     pub fn new(config: McpServerConfig) -> Self {
-        let uploads_dir = config.uploads_dir.clone().unwrap_or_else(|| {
-            std::env::temp_dir().join(format!("microemu-uploads-{}", std::process::id()))
-        });
-        let artifacts = Arc::new(ArtifactStore::new(uploads_dir.clone()).unwrap_or_else(|e| {
-            panic!(
-                "failed to initialize artifact store at '{}': {e:#}",
-                uploads_dir.display()
+        Self::new_with_label(config, "mcp")
+    }
+
+    pub fn new_with_label(config: McpServerConfig, label: &str) -> Self {
+        let artifacts = Arc::new(
+            ArtifactStore::new_ephemeral(
+                config.upload_storage,
+                config.uploads_dir.as_deref(),
+                label,
             )
-        }));
+            .unwrap_or_else(|e| {
+                panic!(
+                    "failed to initialize ephemeral artifact store (mode={}, label={label}): {e:#}",
+                    config.upload_storage
+                )
+            }),
+        );
 
         Self {
             config,
@@ -321,6 +332,14 @@ impl SessionManager {
 
     pub fn artifacts(&self) -> &Arc<ArtifactStore> {
         &self.artifacts
+    }
+
+    pub fn upload_storage(&self) -> UploadStorageMode {
+        self.artifacts.storage_mode()
+    }
+
+    pub fn workspace_dir(&self) -> &Path {
+        self.artifacts.root_dir()
     }
 
     async fn allocate_reserved_port(
@@ -357,11 +376,6 @@ impl SessionManager {
         &self.config
     }
 
-    /// Directory where user-saved custom board TOMLs are stored inside the artifact store.
-    pub fn saved_boards_dir(&self) -> PathBuf {
-        self.artifacts.root_dir().join("boards")
-    }
-
     /// Resolve the boards directory using configured path, `MICROEMU_BOARDS_DIR`,
     /// or paths relative to the current executable.
     pub fn resolve_boards_dir(&self) -> PathBuf {
@@ -387,39 +401,13 @@ impl SessionManager {
         self.config.boards_dir.clone()
     }
 
-    /// Discover all built-in boards plus any custom boards saved under `<uploads_dir>/boards/`.
+    /// Discover all built-in boards in the resolved `boards_dir`.
     pub fn discover_all_boards(&self) -> Result<Vec<(PathBuf, BoardConfig)>> {
         let boards_dir = self.resolve_boards_dir();
-        let mut by_id: HashMap<String, (PathBuf, BoardConfig)> = HashMap::new();
-        let mut order: Vec<String> = Vec::new();
-
-        if boards_dir.exists() {
-            for (path, cfg) in discover_boards(&boards_dir)? {
-                let key = cfg.board.id.to_ascii_lowercase();
-                if !by_id.contains_key(&key) {
-                    order.push(key.clone());
-                }
-                by_id.insert(key, (path, cfg));
-            }
+        if !boards_dir.exists() {
+            return Ok(Vec::new());
         }
-
-        let saved_dir = self.saved_boards_dir();
-        if saved_dir.exists()
-            && let Ok(saved) = discover_boards(&saved_dir)
-        {
-            for (path, cfg) in saved {
-                let key = cfg.board.id.to_ascii_lowercase();
-                if !by_id.contains_key(&key) {
-                    order.push(key.clone());
-                }
-                by_id.insert(key, (path, cfg));
-            }
-        }
-
-        let mut out: Vec<(PathBuf, BoardConfig)> = order
-            .into_iter()
-            .filter_map(|k| by_id.remove(&k))
-            .collect();
+        let mut out = discover_boards(&boards_dir)?;
         out.sort_by(|a, b| a.1.board.id.cmp(&b.1.board.id));
         Ok(out)
     }
@@ -446,12 +434,6 @@ impl SessionManager {
         let direct = Path::new(spec);
         if direct.exists() {
             return Ok((load_board_file(direct)?, direct.to_path_buf()));
-        }
-
-        let saved_dir = self.saved_boards_dir();
-        let saved_by_name = saved_dir.join(format!("{spec}.toml"));
-        if saved_by_name.exists() {
-            return Ok((load_board_file(&saved_by_name)?, saved_by_name));
         }
 
         let boards_dir = self.resolve_boards_dir();
@@ -957,8 +939,23 @@ impl SessionManager {
         }
     }
 
-    /// Stop a single session (explicit or active) and abort its UI / runner tasks cleanly.
+    /// Stop a single session (explicit or active), abort its UI / runner tasks cleanly,
+    /// and delete its attached virtual SD artifact (if any).
     pub async fn stop_session(&self, session_id: Option<&str>) -> Result<String> {
+        self.stop_session_inner(session_id, true).await
+    }
+
+    /// Stop a single session cleanly while keeping uploaded artifacts (including SD images)
+    /// intact until the connection closes.
+    pub async fn stop_session_preserve_uploads(&self, session_id: Option<&str>) -> Result<String> {
+        self.stop_session_inner(session_id, false).await
+    }
+
+    async fn stop_session_inner(
+        &self,
+        session_id: Option<&str>,
+        delete_sd_artifact: bool,
+    ) -> Result<String> {
         let entry = {
             let mut guard = self.state.lock().unwrap();
             let target_id = match session_id
@@ -982,11 +979,16 @@ impl SessionManager {
         };
 
         let id = entry.id.clone();
+        let sd_upload_id = entry.sd_upload_id.lock().unwrap().clone();
         shutdown_entry(entry).await;
+        if delete_sd_artifact && let Some(uid) = sd_upload_id {
+            let _ = self.artifacts.delete(&uid);
+        }
         Ok(id)
     }
 
-    /// Stop all managed sessions cleanly.
+    /// Stop all managed sessions cleanly and delete the entire ephemeral workspace directory
+    /// (whether backed by RAM or disk).
     pub async fn stop_all(&self) {
         let entries: Vec<SessionEntry> = {
             let mut guard = self.state.lock().unwrap();
@@ -996,6 +998,7 @@ impl SessionManager {
         for entry in entries {
             shutdown_entry(entry).await;
         }
+        self.artifacts.cleanup_all();
     }
 }
 
