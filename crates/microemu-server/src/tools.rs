@@ -1,6 +1,7 @@
 use crate::sdcard;
 use crate::session::{SessionContext, SessionManager, SessionStatus, StartMachineRequest};
-use crate::skill::get_skill_section;
+use crate::skill::get_skill_section_for;
+use crate::uploads::ArtifactKind;
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -10,9 +11,14 @@ use microemu_machine::{Machine, ScreenshotOptions};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
+use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 const MAX_WAIT_TIMEOUT_MS: u64 = 60_000;
+const MAX_UPLOAD_BYTES: usize = 128 * 1024 * 1024;
+const UPLOADS_DISABLED_MSG: &str =
+    "artifact uploads are disabled in stdio MCP mode; pass local file paths directly";
+const UPLOADS_DISABLED_PATH_MSG: &str = "artifact uploads are disabled in stdio MCP mode; pass local file paths ('firmware', 'elf', 'efuse', 'sd_image') directly";
 
 /// Successful or failed MCP `tools/call` payload.
 #[derive(Debug)]
@@ -63,9 +69,9 @@ pub enum ToolDispatchError {
     UnknownTool(String),
 }
 
-/// Return the MCP `tools/list` definitions for all 24 tools.
-pub fn tool_definitions() -> Vec<Value> {
-    vec![
+/// Return the MCP `tools/list` definitions (24 core tools in stdio mode, 27 with uploads enabled).
+pub fn tool_definitions(allow_uploads: bool) -> Vec<Value> {
+    let mut tools = vec![
         json!({
             "name": "get_skill",
             "description": "Return the shipped microemu Agent Skill documentation (SKILL.md), covering quick workflow, board TOML configuration, running firmware, and debugging.",
@@ -730,7 +736,86 @@ pub fn tool_definitions() -> Vec<Value> {
                 }
             }
         }),
-    ]
+    ];
+
+    if !allow_uploads {
+        for tool in &mut tools {
+            let is_start = tool.get("name").and_then(Value::as_str) == Some("start_machine");
+            let is_crash = tool.get("name").and_then(Value::as_str) == Some("get_crash_report");
+            if (is_start || is_crash)
+                && let Some(props) = tool
+                    .get_mut("inputSchema")
+                    .and_then(|s| s.get_mut("properties"))
+                    .and_then(Value::as_object_mut)
+            {
+                if is_start {
+                    props.remove("firmware_upload_id");
+                    props.remove("elf_upload_id");
+                    props.remove("efuse_upload_id");
+                    props.remove("sd_upload_id");
+                } else {
+                    props.remove("elf_upload_id");
+                }
+            }
+        }
+        return tools;
+    }
+
+    tools.extend([
+        json!({
+            "name": "upload_artifact",
+            "description": "Upload a binary artifact (firmware, ELF, eFuse, SD image, or other) into this HTTP MCP session's ephemeral workspace (max 128 MiB decoded). Returns an ArtifactRecord whose 'id' can be passed as firmware_upload_id, elf_upload_id, efuse_upload_id, or sd_upload_id.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["filename", "data_base64"],
+                "properties": {
+                    "filename": {
+                        "type": "string",
+                        "description": "Original filename (e.g. 'firmware.bin', 'app.elf', 'sd.img')."
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["firmware", "elf", "efuse", "sd", "other"],
+                        "description": "Optional artifact kind override (auto-inferred from filename extension if omitted)."
+                    },
+                    "data_base64": {
+                        "type": "string",
+                        "description": "Base64-encoded artifact contents (max 128 MiB decoded)."
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "list_uploads",
+            "description": "List artifacts uploaded to this HTTP MCP session's ephemeral workspace.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "enum": ["firmware", "elf", "efuse", "sd", "other"],
+                        "description": "Optional artifact kind filter."
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "delete_upload",
+            "description": "Delete an uploaded artifact from this HTTP MCP session's ephemeral workspace.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["upload_id"],
+                "properties": {
+                    "upload_id": {
+                        "type": "string",
+                        "description": "Artifact ID returned by upload_artifact."
+                    }
+                }
+            }
+        }),
+    ]);
+
+    tools
 }
 
 /// Dispatch an MCP `tools/call` invocation by tool name.
@@ -746,7 +831,7 @@ pub async fn call_tool(
     };
 
     let result = match name {
-        "get_skill" => tool_get_skill(args),
+        "get_skill" => tool_get_skill(sessions, args),
         "list_boards" => tool_list_boards(sessions),
         "list_cpus" => tool_list_cpus(),
         "inspect_board" => tool_inspect_board(sessions, args),
@@ -770,6 +855,24 @@ pub async fn call_tool(
         "sd_read_file" => tool_sd_read_file(sessions, args).await,
         "sd_write_file" => tool_sd_write_file(sessions, args).await,
         "sd_delete_file" => tool_sd_delete_file(sessions, args).await,
+        "upload_artifact" => {
+            if !sessions.allow_uploads() {
+                return Ok(ToolCallOutcome::error(UPLOADS_DISABLED_MSG));
+            }
+            tool_upload_artifact(sessions, args)
+        }
+        "list_uploads" => {
+            if !sessions.allow_uploads() {
+                return Ok(ToolCallOutcome::error(UPLOADS_DISABLED_MSG));
+            }
+            tool_list_uploads(sessions, args)
+        }
+        "delete_upload" => {
+            if !sessions.allow_uploads() {
+                return Ok(ToolCallOutcome::error(UPLOADS_DISABLED_MSG));
+            }
+            tool_delete_upload(sessions, args)
+        }
         other => return Err(ToolDispatchError::UnknownTool(other.to_string())),
     };
 
@@ -789,10 +892,11 @@ struct GetSkillArgs {
     section: Option<String>,
 }
 
-fn tool_get_skill(args: Value) -> Result<ToolCallOutcome> {
+fn tool_get_skill(sessions: &SessionManager, args: Value) -> Result<ToolCallOutcome> {
     let parsed: GetSkillArgs = parse_args(args)?;
-    Ok(ToolCallOutcome::text(get_skill_section(
+    Ok(ToolCallOutcome::text(get_skill_section_for(
         parsed.section.as_deref(),
+        sessions.allow_uploads(),
     )))
 }
 
@@ -926,8 +1030,20 @@ fn tool_validate_board_config(args: Value) -> Result<ToolCallOutcome> {
     })))
 }
 
+fn has_non_empty(opt: Option<&str>) -> bool {
+    opt.is_some_and(|s| !s.trim().is_empty())
+}
+
 async fn tool_start_machine(sessions: &SessionManager, args: Value) -> Result<ToolCallOutcome> {
     let req: StartMachineRequest = parse_args(args)?;
+    if !sessions.allow_uploads()
+        && (has_non_empty(req.firmware_upload_id.as_deref())
+            || has_non_empty(req.elf_upload_id.as_deref())
+            || has_non_empty(req.efuse_upload_id.as_deref())
+            || has_non_empty(req.sd_upload_id.as_deref()))
+    {
+        bail!("{UPLOADS_DISABLED_PATH_MSG}");
+    }
     let summary = sessions.start_session(req).await?;
     Ok(ToolCallOutcome::json_pretty(&serde_json::to_value(
         summary,
@@ -1177,6 +1293,9 @@ pub(crate) fn crash_report_json(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
+        if !sessions.allow_uploads() {
+            bail!("{UPLOADS_DISABLED_PATH_MSG}");
+        }
         let rec = sessions
             .artifacts()
             .get(uid)
@@ -1213,6 +1332,9 @@ pub(crate) fn crash_report_json(
 
 async fn tool_get_crash_report(sessions: &SessionManager, args: Value) -> Result<ToolCallOutcome> {
     let parsed: GetCrashReportArgs = parse_args(args)?;
+    if !sessions.allow_uploads() && has_non_empty(parsed.elf_upload_id.as_deref()) {
+        bail!("{UPLOADS_DISABLED_PATH_MSG}");
+    }
     let ctx = sessions.get_session(parsed.session_id.as_deref()).await?;
     let val = crash_report_json(
         sessions,
@@ -1932,4 +2054,67 @@ async fn tool_sd_delete_file(sessions: &SessionManager, args: Value) -> Result<T
         "session_id": ctx.session_id,
         "path": parsed.path,
     })))
+}
+
+#[derive(Debug, Deserialize)]
+struct UploadArtifactArgs {
+    filename: String,
+    #[serde(default)]
+    kind: Option<String>,
+    data_base64: String,
+}
+
+fn tool_upload_artifact(sessions: &SessionManager, args: Value) -> Result<ToolCallOutcome> {
+    let parsed: UploadArtifactArgs = parse_args(args)?;
+    let filename = parsed.filename.trim();
+    if filename.is_empty() {
+        bail!("filename must not be empty");
+    }
+    let kind = match parsed.kind.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Some(ArtifactKind::from_str(raw)?),
+        None => None,
+    };
+    let bytes = BASE64_STANDARD
+        .decode(parsed.data_base64.trim())
+        .context("invalid base64 in 'data_base64'")?;
+    if bytes.len() > MAX_UPLOAD_BYTES {
+        bail!(
+            "'data_base64' decoded size ({} bytes) exceeds limit of {} bytes",
+            bytes.len(),
+            MAX_UPLOAD_BYTES
+        );
+    }
+    let rec = sessions.artifacts().store_bytes(filename, kind, &bytes)?;
+    Ok(ToolCallOutcome::json_pretty(&serde_json::to_value(rec)?))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ListUploadsArgs {
+    kind: Option<String>,
+}
+
+fn tool_list_uploads(sessions: &SessionManager, args: Value) -> Result<ToolCallOutcome> {
+    let parsed: ListUploadsArgs = parse_args(args)?;
+    let kind = match parsed.kind.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Some(ArtifactKind::from_str(raw)?),
+        None => None,
+    };
+    let uploads = sessions.artifacts().list(kind);
+    Ok(ToolCallOutcome::json_pretty(&json!({ "uploads": uploads })))
+}
+
+#[derive(Debug, Deserialize)]
+struct DeleteUploadArgs {
+    upload_id: String,
+}
+
+fn tool_delete_upload(sessions: &SessionManager, args: Value) -> Result<ToolCallOutcome> {
+    let parsed: DeleteUploadArgs = parse_args(args)?;
+    let upload_id = parsed.upload_id.trim();
+    if upload_id.is_empty() {
+        bail!("upload_id must not be empty");
+    }
+    sessions.artifacts().delete(upload_id)?;
+    Ok(ToolCallOutcome::json_pretty(&json!({ "ok": true })))
 }

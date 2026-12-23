@@ -28,6 +28,7 @@ Use this end-to-end loop when testing or debugging ESP32 firmware:
 | **Inspection & Sync** | `screenshot`, `wait_for_display`, `get_state`, `get_crash_report`, `get_uart_logs`, `get_event_logs`, `wait_for_uart` |
 | **Inputs & Peripherals** | `touch`, `button`, `send_peripheral_command` |
 | **Virtual SD Card (FAT32)** | `sd_list_files`, `sd_read_file`, `sd_write_file`, `sd_delete_file` |
+| **Artifact Uploads** *(when available)* | `upload_artifact`, `list_uploads`, `delete_upload` |
 
 Useful MCP resources: `skill://microemu/SKILL.md`, `microemu://boards`, `microemu://sessions`, `microemu://session/active/state`, and `microemu://session/active/screenshot.png`.
 
@@ -203,6 +204,8 @@ Optional files and options you can pass alongside `firmware` in `start_machine`:
 - `net` (`"user"`), `wifi_ssid`, `wifi_password` — Emulated Wi-Fi / TCP-IP networking.
 - `ui_addr` — Optional live Web UI bind address (e.g. `"127.0.0.1:0"` to auto-pick a port; `start_machine` returns `ui_url`).
 - `connect_cosim` + `cosim_tcp` — Attach to an already-running external `esp-emu` instead of spawning one.
+
+Pass file paths directly for `firmware`, `elf`, `efuse`, and `sd_image`. If `upload_artifact` is available in your tool list, you can also upload files first and pass `firmware_upload_id`, `elf_upload_id`, `efuse_upload_id`, or `sd_upload_id`.
 
 ### Starting and Managing Sessions
 

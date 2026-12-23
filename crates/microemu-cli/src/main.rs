@@ -375,6 +375,7 @@ async fn main() -> Result<()> {
                 esp_emu_bin: resolve_esp_emu_bin(&esp_emu),
                 default_ui_addr,
                 temp_dir: None,
+                allow_uploads: true,
             }));
 
             serve_http_with_shutdown(&bind, server, "/mcp", async {
@@ -412,6 +413,7 @@ async fn main() -> Result<()> {
                 esp_emu_bin: resolve_esp_emu_bin(&esp_emu),
                 default_ui_addr,
                 temp_dir: None,
+                allow_uploads: matches!(transport, McpTransport::Http),
             }));
 
             match transport {

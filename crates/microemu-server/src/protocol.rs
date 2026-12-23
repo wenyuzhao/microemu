@@ -1,5 +1,5 @@
 use crate::session::{McpServerConfig, SessionManager};
-use crate::skill::{SERVER_INSTRUCTIONS, SKILL_MD, get_skill_section};
+use crate::skill::{SERVER_INSTRUCTIONS, get_skill_section_for, render_skill};
 use crate::tools::{ToolDispatchError, call_tool, tool_definitions};
 use crate::uploads::create_server_temp_root;
 use anyhow::Result;
@@ -190,7 +190,10 @@ impl McpServer {
         let reply = match method {
             "initialize" => self.handle_initialize(req_id, &params),
             "ping" => jsonrpc_ok(req_id, json!({})),
-            "tools/list" => jsonrpc_ok(req_id, json!({ "tools": tool_definitions() })),
+            "tools/list" => jsonrpc_ok(
+                req_id,
+                json!({ "tools": tool_definitions(self.sessions.allow_uploads()) }),
+            ),
             "tools/call" => self.handle_tools_call(req_id, params).await,
             "resources/list" => self.handle_resources_list(req_id),
             "resources/read" => self.handle_resources_read(req_id, &params).await,
@@ -312,7 +315,7 @@ impl McpServer {
                         {
                             "uri": uri,
                             "mimeType": "text/markdown",
-                            "text": SKILL_MD
+                            "text": render_skill(self.sessions.allow_uploads())
                         }
                     ]
                 }),
@@ -481,7 +484,7 @@ impl McpServer {
             .get("arguments")
             .and_then(|a| a.get("topic"))
             .and_then(Value::as_str);
-        let text = get_skill_section(topic);
+        let text = get_skill_section_for(topic, self.sessions.allow_uploads());
 
         jsonrpc_ok(
             id,

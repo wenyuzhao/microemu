@@ -1,7 +1,7 @@
 use crate::protocol::{McpServer, contains_initialize_request};
 use crate::skill::SKILL_MD;
 use anyhow::Result;
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -18,6 +18,9 @@ use tokio::sync::Mutex as AsyncMutex;
 use tracing::info;
 
 const MCP_SESSION_ID_HEADER: &str = "mcp-session-id";
+const MAX_UPLOAD_BYTES: usize = 128 * 1024 * 1024;
+/// JSON envelope limit large enough for a 128 MiB artifact encoded as base64 plus MCP wrapper.
+const MAX_MCP_JSON_BYTES: usize = MAX_UPLOAD_BYTES * 4 / 3 + 1024 * 1024;
 
 /// Serve MCP JSON-RPC 2.0 over process `stdin` / `stdout` (newline-delimited JSON).
 ///
@@ -121,7 +124,9 @@ fn build_mcp_router_inner(
     let router = Router::new()
         .route(
             &normalized_path,
-            post(mcp_http_post).delete(mcp_http_delete),
+            post(mcp_http_post)
+                .layer(DefaultBodyLimit::max(MAX_MCP_JSON_BYTES))
+                .delete(mcp_http_delete),
         )
         .route("/health", get(health_handler))
         .route("/skill", get(skill_handler))
@@ -451,6 +456,7 @@ mod tests {
             esp_emu_bin: PathBuf::from("esp-emu"),
             default_ui_addr: None,
             temp_dir: Some(parent_dir.clone()),
+            allow_uploads: true,
         }));
         let temp_root = base_server.temp_root().to_path_buf();
         let base_ws = base_server.sessions().workspace_dir().to_path_buf();

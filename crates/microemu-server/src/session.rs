@@ -30,6 +30,10 @@ pub struct McpServerConfig {
     /// Defaults to `std::env::temp_dir()`, where a unique `microemu-server-<pid>-<seq>/`
     /// directory is created on startup and removed entirely on shutdown/drop.
     pub temp_dir: Option<PathBuf>,
+    /// Whether artifact upload tools (`upload_artifact`, `list_uploads`, `delete_upload`)
+    /// and `*_upload_id` parameters are enabled on this transport.
+    /// Defaults to `true` for HTTP MCP; explicitly set to `false` in `stdio` mode.
+    pub allow_uploads: bool,
 }
 
 impl Default for McpServerConfig {
@@ -39,6 +43,7 @@ impl Default for McpServerConfig {
             esp_emu_bin: PathBuf::from("esp-emu"),
             default_ui_addr: None,
             temp_dir: None,
+            allow_uploads: true,
         }
     }
 }
@@ -361,6 +366,11 @@ impl SessionManager {
         &self.config
     }
 
+    /// Returns `true` if artifact upload tools and `*_upload_id` parameters are enabled.
+    pub fn allow_uploads(&self) -> bool {
+        self.config.allow_uploads
+    }
+
     /// Resolve the boards directory using configured path, `MICROEMU_BOARDS_DIR`,
     /// or paths relative to the current executable.
     pub fn resolve_boards_dir(&self) -> PathBuf {
@@ -475,6 +485,11 @@ impl SessionManager {
         field_name: &str,
     ) -> Result<(Option<PathBuf>, Option<String>)> {
         if let Some(id) = upload_id.map(str::trim).filter(|s| !s.is_empty()) {
+            if !self.config.allow_uploads {
+                bail!(
+                    "artifact uploads are disabled in stdio MCP mode; pass local file paths ('firmware', 'elf', 'efuse', 'sd_image') directly"
+                );
+            }
             let rec = self
                 .artifacts
                 .get(id)

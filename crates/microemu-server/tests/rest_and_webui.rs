@@ -286,6 +286,7 @@ async fn stateless_rest_endpoints_and_removed_stateful_routes() {
         esp_emu_bin: PathBuf::from("esp-emu"),
         default_ui_addr: None,
         temp_dir: None,
+        allow_uploads: true,
     }));
     let temp_root = server.temp_root().to_path_buf();
 
@@ -454,6 +455,7 @@ async fn run_ws_session_roundtrip(temp_base: Option<PathBuf>) {
         esp_emu_bin: PathBuf::from("esp-emu"),
         default_ui_addr: None,
         temp_dir: temp_base.clone(),
+        allow_uploads: true,
     }));
     let temp_root = server.temp_root().to_path_buf();
     let expected_base = temp_base.clone().unwrap_or_else(std::env::temp_dir);

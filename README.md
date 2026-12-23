@@ -90,10 +90,12 @@ microemu
     microemu mcp
     # or explicitly: microemu mcp --transport stdio
     ```
+    In `stdio` mode, upload tools are disabled and local file paths (`firmware`, `elf`, `efuse`, `sd_image`) are passed and used directly without copying into temporary upload storage.
   - **MCP-only HTTP transport (Streamable HTTP `/mcp`, no `/` Web UI or `/api/*`):**
     ```sh
     microemu mcp --transport http --bind 127.0.0.1:8090
     ```
+    HTTP MCP sessions enable `upload_artifact`, `list_uploads`, and `delete_upload` (and `*_upload_id` parameters) backed by each session's ephemeral temp workspace.
   - **Print or export the shipped Agent Skill (`SKILL.md`):**
     ```sh
     microemu mcp --print-skill

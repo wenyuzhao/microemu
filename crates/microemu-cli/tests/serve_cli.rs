@@ -163,6 +163,24 @@ fn cli_mcp_stdio_pure_jsonrpc_stdout() {
             "method": "tools/call",
             "params": { "name": "get_skill", "arguments": { "section": "run" } }
         }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "upload_artifact",
+                "arguments": { "filename": "fw.bin", "data_base64": "AQID" }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "start_machine",
+                "arguments": { "board": "m5-stopwatch", "firmware_upload_id": "up-1" }
+            }
+        }),
     ];
 
     for req in &requests {
@@ -181,8 +199,8 @@ fn cli_mcp_stdio_pure_jsonrpc_stdout() {
     let lines: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
     assert_eq!(
         lines.len(),
-        3,
-        "expected exactly 3 JSON-RPC response lines on stdout, got:\n{stdout}"
+        5,
+        "expected exactly 5 JSON-RPC response lines on stdout, got:\n{stdout}"
     );
 
     let responses: Vec<Value> = lines
@@ -196,13 +214,42 @@ fn cli_mcp_stdio_pure_jsonrpc_stdout() {
     assert_eq!(responses[0]["id"], 1);
     assert_eq!(responses[0]["result"]["protocolVersion"], "2025-03-26");
     assert_eq!(responses[1]["id"], 2);
-    assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 24);
+    let tools = responses[1]["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 24);
+    assert!(
+        !tools.iter().any(|t| t["name"] == "upload_artifact"),
+        "stdio tools/list must not include upload_artifact"
+    );
+    let start_props = tools
+        .iter()
+        .find(|t| t["name"] == "start_machine")
+        .unwrap()["inputSchema"]["properties"]
+        .as_object()
+        .unwrap();
+    assert!(
+        !start_props.contains_key("firmware_upload_id"),
+        "stdio start_machine schema must not include firmware_upload_id"
+    );
     assert_eq!(responses[2]["id"], 3);
     assert!(
         responses[2]["result"]["content"][0]["text"]
             .as_str()
             .unwrap()
             .contains("How to Run ESP32 Firmware")
+    );
+    assert_eq!(responses[3]["id"], 4);
+    assert_eq!(responses[3]["result"]["isError"], true);
+    let up_err = responses[3]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        up_err.contains("stdio") && up_err.contains("local file paths"),
+        "unexpected upload_artifact error: {up_err}"
+    );
+    assert_eq!(responses[4]["id"], 5);
+    assert_eq!(responses[4]["result"]["isError"], true);
+    let start_err = responses[4]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        start_err.contains("stdio") && start_err.contains("local file paths"),
+        "unexpected start_machine firmware_upload_id error: {start_err}"
     );
 }
 

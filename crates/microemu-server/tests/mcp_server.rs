@@ -4,7 +4,7 @@ use microemu_config::{load_board_file, parse_board_toml, validate_board};
 use microemu_core::CpuBackendRegistry;
 use microemu_machine::Machine;
 use microemu_server::{
-    McpServer, McpServerConfig, SKILL_MD, serve_http_on_listener,
+    McpServer, McpServerConfig, SKILL_MD, render_skill, serve_http_on_listener,
     serve_mcp_http_on_listener, serve_mcp_http_on_listener_with_shutdown, serve_stdio_io,
 };
 use serde_json::{Value, json};
@@ -54,6 +54,7 @@ async fn stdio_protocol_tools_resources_prompts_and_offline_session() {
         esp_emu_bin: PathBuf::from("esp-emu"),
         default_ui_addr: None,
         temp_dir: None,
+        allow_uploads: false,
     }));
 
     let attached_id = server
@@ -375,7 +376,7 @@ address = 0x68
     // 5. resources/read SKILL.md
     let skill_res = &by_id(5)["result"]["contents"][0];
     assert_eq!(skill_res["mimeType"], "text/markdown");
-    assert_eq!(skill_res["text"].as_str().unwrap(), SKILL_MD);
+    assert_eq!(skill_res["text"].as_str().unwrap(), render_skill(false));
 
     // 6. resources/read active screenshot.png
     let shot_res = &by_id(6)["result"]["contents"][0];
@@ -560,6 +561,7 @@ async fn http_streamable_health_and_skill_endpoints() {
         esp_emu_bin: PathBuf::from("esp-emu"),
         default_ui_addr: None,
         temp_dir: None,
+        allow_uploads: true,
     }));
     server
         .attach_offline_session(Some("http-watch".to_string()), build_offline_stopwatch())
@@ -767,6 +769,8 @@ fn skill_md_custom_board_toml_is_valid_and_has_no_mcp_setup_noise() {
         "mcpServers",
         "--transport",
         "--print-skill",
+        "stdio",
+        "HTTP MCP",
         "--export-skill",
         "microemu mcp",
         "/api/screenshot",
@@ -817,6 +821,7 @@ async fn monotonic_uart_cursor_across_wrap_and_wait_for_uart_next_line() {
         esp_emu_bin: PathBuf::from("esp-emu"),
         default_ui_addr: None,
         temp_dir: None,
+        allow_uploads: true,
     }));
 
     let machine = build_offline_stopwatch();
@@ -942,6 +947,7 @@ async fn jsonrpc_missing_method_and_response_objects_and_duplicate_session_id() 
         esp_emu_bin: PathBuf::from("esp-emu"),
         default_ui_addr: None,
         temp_dir: None,
+        allow_uploads: true,
     });
 
     // Empty object `{}` -> JSON-RPC -32600 Invalid Request with id=null.
@@ -1033,6 +1039,7 @@ async fn get_crash_report_resymbolize_and_session_summary_crash_fields() {
         esp_emu_bin: PathBuf::from("esp-emu"),
         default_ui_addr: None,
         temp_dir: None,
+        allow_uploads: true,
     }));
 
     let machine = build_offline_stopwatch();
@@ -1179,6 +1186,7 @@ async fn mcp_sd_card_tools_on_offline_session() {
         esp_emu_bin: PathBuf::from("esp-emu"),
         default_ui_addr: None,
         temp_dir: Some(tmp_uploads.clone()),
+        allow_uploads: true,
     }));
 
     server
@@ -1348,6 +1356,7 @@ async fn mcp_only_http_router_omits_webui_and_rest_api() {
         esp_emu_bin: PathBuf::from("esp-emu"),
         default_ui_addr: None,
         temp_dir: None,
+        allow_uploads: true,
     }));
 
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -1428,6 +1437,7 @@ async fn http_mcp_delete_cleans_child_and_shutdown_cleans_server_temp_root() {
         esp_emu_bin: PathBuf::from("esp-emu"),
         default_ui_addr: None,
         temp_dir: Some(parent_base.clone()),
+        allow_uploads: true,
     }));
     let temp_root = server.temp_root().to_path_buf();
     let base_dir = server.sessions().workspace_dir().to_path_buf();
@@ -1526,6 +1536,7 @@ async fn http_mcp_delete_cleans_child_and_shutdown_cleans_server_temp_root() {
         esp_emu_bin: PathBuf::from("esp-emu"),
         default_ui_addr: None,
         temp_dir: None,
+        allow_uploads: true,
     }));
     let default_root = default_server.temp_root().to_path_buf();
     assert!(
@@ -1547,6 +1558,7 @@ async fn stdio_mcp_eof_and_stop_session_delete_ephemeral_files() {
         esp_emu_bin: PathBuf::from("esp-emu"),
         default_ui_addr: None,
         temp_dir: None,
+        allow_uploads: false,
     }));
     server_stop
         .attach_offline_session(Some("sd-stop".to_string()), build_offline_stopwatch())
@@ -1586,6 +1598,7 @@ async fn stdio_mcp_eof_and_stop_session_delete_ephemeral_files() {
         esp_emu_bin: PathBuf::from("esp-emu"),
         default_ui_addr: None,
         temp_dir: None,
+        allow_uploads: false,
     }));
     let ws_dir = server.sessions().workspace_dir().to_path_buf();
     assert!(ws_dir.exists());
@@ -1624,4 +1637,437 @@ async fn stdio_mcp_eof_and_stop_session_delete_ephemeral_files() {
     assert!(!eof_sd_path.exists(), "SD image must be deleted on stdio EOF");
     assert!(!ws_dir.exists(), "workspace dir must be deleted on stdio EOF");
     assert!(!server.temp_root().exists(), "server temp_root must be deleted on stdio EOF");
+}
+
+#[tokio::test]
+async fn stdio_disables_uploads_and_works_directly_on_local_files() {
+    let server = Arc::new(McpServer::new(McpServerConfig {
+        boards_dir: workspace_boards_dir(),
+        esp_emu_bin: PathBuf::from("esp-emu"),
+        default_ui_addr: None,
+        temp_dir: None,
+        allow_uploads: false,
+    }));
+    assert!(!server.sessions().allow_uploads());
+
+    // 1. tools/list omits upload tools and *_upload_id schema parameters.
+    let list_reply = server
+        .handle_value(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
+        .await
+        .expect("tools/list reply");
+    let tools = list_reply["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 24);
+    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    for forbidden in ["upload_artifact", "list_uploads", "delete_upload"] {
+        assert!(!names.contains(&forbidden), "stdio tools/list must omit {forbidden}");
+    }
+    let start_props = tools
+        .iter()
+        .find(|t| t["name"] == "start_machine")
+        .unwrap()["inputSchema"]["properties"]
+        .as_object()
+        .unwrap();
+    for forbidden in [
+        "firmware_upload_id",
+        "elf_upload_id",
+        "efuse_upload_id",
+        "sd_upload_id",
+    ] {
+        assert!(
+            !start_props.contains_key(forbidden),
+            "stdio start_machine schema must omit {forbidden}"
+        );
+    }
+    for required_local in ["firmware", "elf", "efuse", "sd_image"] {
+        assert!(
+            start_props.contains_key(required_local),
+            "stdio start_machine schema must expose {required_local}"
+        );
+    }
+    let crash_props = tools
+        .iter()
+        .find(|t| t["name"] == "get_crash_report")
+        .unwrap()["inputSchema"]["properties"]
+        .as_object()
+        .unwrap();
+    assert!(!crash_props.contains_key("elf_upload_id"));
+    assert!(crash_props.contains_key("elf"));
+
+    // 1b. Skill served when allow_uploads == false omits upload_artifact & *_upload_id completely.
+    let skill_reply = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 15,
+            "method": "tools/call",
+            "params": { "name": "get_skill", "arguments": { "section": "all" } }
+        }))
+        .await
+        .expect("get_skill reply");
+    let skill_text = skill_reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(!skill_text.contains("upload_artifact"));
+    assert!(!skill_text.contains("firmware_upload_id"));
+
+    // 2. Calling upload tools returns isError: true mentioning stdio local file paths.
+    for (id, name, args) in [
+        (
+            2,
+            "upload_artifact",
+            json!({ "filename": "fw.bin", "data_base64": "AQID" }),
+        ),
+        (3, "list_uploads", json!({})),
+        (4, "delete_upload", json!({ "upload_id": "abc" })),
+    ] {
+        let resp = server
+            .handle_value(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            }))
+            .await
+            .unwrap();
+        assert_eq!(resp["result"]["isError"], true, "{name} should return isError: true");
+        let msg = resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(
+            msg,
+            "artifact uploads are disabled in stdio MCP mode; pass local file paths directly"
+        );
+    }
+
+    // 3. Passing any *_upload_id to start_machine or get_crash_report fails clearly.
+    for (idx, field) in [
+        "firmware_upload_id",
+        "elf_upload_id",
+        "efuse_upload_id",
+        "sd_upload_id",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut args = json!({ "board": "m5-stopwatch" });
+        args[*field] = json!("fake-upload-id");
+        let resp = server
+            .handle_value(json!({
+                "jsonrpc": "2.0",
+                "id": 10 + idx,
+                "method": "tools/call",
+                "params": { "name": "start_machine", "arguments": args }
+            }))
+            .await
+            .unwrap();
+        assert_eq!(resp["result"]["isError"], true, "start_machine with {field} must fail");
+        let msg = resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(
+            msg,
+            "artifact uploads are disabled in stdio MCP mode; pass local file paths ('firmware', 'elf', 'efuse', 'sd_image') directly"
+        );
+    }
+
+    let crash_err = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "tools/call",
+            "params": {
+                "name": "get_crash_report",
+                "arguments": { "elf_upload_id": "fake-elf-id" }
+            }
+        }))
+        .await
+        .unwrap();
+    assert_eq!(crash_err["result"]["isError"], true);
+    assert_eq!(
+        crash_err["result"]["content"][0]["text"].as_str().unwrap(),
+        "artifact uploads are disabled in stdio MCP mode; pass local file paths ('firmware', 'elf', 'efuse', 'sd_image') directly"
+    );
+
+    // 4. Local files are used directly without touching ArtifactStore and survive stop/shutdown.
+    let local_dir = std::env::temp_dir().join(format!(
+        "microemu-stdio-local-invariant-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&local_dir);
+    std::fs::create_dir_all(&local_dir).unwrap();
+    let local_sd = local_dir.join("user-local.img");
+    microemu_server::sdcard::create_formatted_fat32(&local_sd, 32).expect("create local fat32 image");
+    microemu_server::sdcard::write_file(&local_sd, "/hello.txt", b"original-local-data")
+        .expect("seed local sd image");
+
+    let machine = build_offline_stopwatch();
+    let handle = machine.handle();
+    server
+        .attach_offline_session(Some("local-session".to_string()), machine)
+        .await
+        .unwrap();
+    server
+        .sessions()
+        .attach_sd_image(Some("local-session"), local_sd.clone(), None)
+        .unwrap();
+
+    // Symbolize crash report directly from local ELF (current_exe()).
+    let exe = std::env::current_exe().expect("current_exe");
+    let vma = mcp_runtime_addr_to_elf_vma(&exe, mcp_crash_symbolize_target as *const () as usize as u64);
+    handle.push_uart_line(
+        "Guru Meditation Error: Core  0 panic'ed (LoadProhibited). Exception was unhandled.",
+    );
+    handle.push_uart_line(format!("PC      : 0x{vma:x}  EXCVADDR: 0x00000000"));
+    handle.push_uart_line(format!("Backtrace: 0x{vma:x}:0x3fc91000"));
+
+    let crash_ok = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 30,
+            "method": "tools/call",
+            "params": {
+                "name": "get_crash_report",
+                "arguments": {
+                    "session_id": "local-session",
+                    "elf": exe.to_string_lossy(),
+                    "include_logs": false
+                }
+            }
+        }))
+        .await
+        .unwrap();
+    let crash_body: Value =
+        serde_json::from_str(crash_ok["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(crash_body["crashed"], true);
+    assert_eq!(crash_body["crash"]["symbolized"], true);
+
+    // Read & write directly on user's local FAT32 image.
+    let sd_write = server
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 31,
+            "method": "tools/call",
+            "params": {
+                "name": "sd_write_file",
+                "arguments": {
+                    "session_id": "local-session",
+                    "path": "/updated.txt",
+                    "content": "edited-in-place",
+                    "remount": false
+                }
+            }
+        }))
+        .await
+        .unwrap();
+    let sd_write_body: Value =
+        serde_json::from_str(sd_write["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(PathBuf::from(sd_write_body["sd_image"].as_str().unwrap()), local_sd);
+    assert!(sd_write_body["sd_upload_id"].is_null());
+
+    // ArtifactStore MUST remain completely empty!
+    assert!(
+        server.sessions().artifacts().list(None).is_empty(),
+        "local file operations must never populate ArtifactStore"
+    );
+
+    // Stop session and shut down server: user's local SD image and ELF MUST still exist untouched.
+    server.sessions().stop_session(Some("local-session")).await.unwrap();
+    assert!(local_sd.exists(), "stop_session must never delete user's local sd_image");
+    server.shutdown().await;
+    assert!(local_sd.exists(), "shutdown must never delete user's local sd_image");
+    assert!(exe.exists(), "shutdown must never delete user's local elf");
+    assert_eq!(
+        microemu_server::sdcard::read_file(&local_sd, "/updated.txt").unwrap(),
+        b"edited-in-place"
+    );
+    let _ = std::fs::remove_dir_all(&local_dir);
+}
+
+#[tokio::test]
+async fn http_mcp_upload_lifecycle_and_delete_cleanup() {
+    let parent_base = std::env::temp_dir().join(format!(
+        "microemu-mcp-http-upload-lifecycle-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&parent_base);
+    std::fs::create_dir_all(&parent_base).unwrap();
+
+    let server = Arc::new(McpServer::new(McpServerConfig {
+        boards_dir: workspace_boards_dir(),
+        esp_emu_bin: PathBuf::from("esp-emu"),
+        default_ui_addr: None,
+        temp_dir: Some(parent_base.clone()),
+        allow_uploads: true,
+    }));
+    let temp_root = server.temp_root().to_path_buf();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let srv_clone = Arc::clone(&server);
+    let task = tokio::spawn(async move {
+        let _ = serve_mcp_http_on_listener_with_shutdown(listener, srv_clone, "/mcp", async {
+            let _ = rx.await;
+        })
+        .await;
+    });
+
+    // Initialize HTTP MCP session.
+    let init_req = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": { "protocolVersion": "2025-03-26" }
+    }))
+    .unwrap();
+    let init_resp = http_request(
+        addr,
+        "POST",
+        "/mcp",
+        &[("Content-Type", "application/json")],
+        &init_req,
+    )
+    .await;
+    assert_eq!(init_resp.status, 200);
+    let sid = init_resp.headers.get("mcp-session-id").unwrap().clone();
+
+    let mcp_call = |id: u64, method: &'static str, params: Value| {
+        let sid = sid.clone();
+        async move {
+            let body = serde_json::to_vec(&json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": method,
+                "params": params,
+            }))
+            .unwrap();
+            let resp = http_request(
+                addr,
+                "POST",
+                "/mcp",
+                &[
+                    ("Content-Type", "application/json"),
+                    ("Mcp-Session-Id", &sid),
+                ],
+                &body,
+            )
+            .await;
+            assert_eq!(resp.status, 200);
+            serde_json::from_slice::<Value>(&resp.body).unwrap()
+        }
+    };
+
+    // 1. tools/list returns 27 tools including upload tools and *_upload_id schema params.
+    let list_val = mcp_call(2, "tools/list", json!({})).await;
+    let tools = list_val["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 27);
+    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    for expected in ["upload_artifact", "list_uploads", "delete_upload"] {
+        assert!(names.contains(&expected), "HTTP MCP missing {expected}");
+    }
+    let start_props = tools
+        .iter()
+        .find(|t| t["name"] == "start_machine")
+        .unwrap()["inputSchema"]["properties"]
+        .as_object()
+        .unwrap();
+    for expected in [
+        "firmware_upload_id",
+        "elf_upload_id",
+        "efuse_upload_id",
+        "sd_upload_id",
+    ] {
+        assert!(
+            start_props.contains_key(expected),
+            "HTTP MCP start_machine missing {expected}"
+        );
+    }
+    let crash_props = tools
+        .iter()
+        .find(|t| t["name"] == "get_crash_report")
+        .unwrap()["inputSchema"]["properties"]
+        .as_object()
+        .unwrap();
+    assert!(crash_props.contains_key("elf_upload_id"));
+
+    // 2. Upload firmware artifact via upload_artifact.
+    let fw_bytes = b"dummy-esp32-firmware-payload";
+    let up1 = mcp_call(
+        3,
+        "tools/call",
+        json!({
+            "name": "upload_artifact",
+            "arguments": {
+                "filename": "merged.bin",
+                "kind": "firmware",
+                "data_base64": BASE64_STANDARD.encode(fw_bytes),
+            }
+        }),
+    )
+    .await;
+    assert_ne!(up1["result"]["isError"], true);
+    let rec1: Value =
+        serde_json::from_str(up1["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let id1 = rec1["id"].as_str().unwrap().to_string();
+    let path1 = PathBuf::from(rec1["path"].as_str().unwrap());
+    assert_eq!(rec1["kind"], "firmware");
+    assert_eq!(rec1["size_bytes"], fw_bytes.len() as u64);
+    assert!(path1.starts_with(&temp_root));
+    assert_eq!(std::fs::read(&path1).unwrap(), fw_bytes);
+
+    // 3. list_uploads returns the uploaded artifact and filters by kind.
+    let listed = mcp_call(
+        4,
+        "tools/call",
+        json!({ "name": "list_uploads", "arguments": { "kind": "firmware" } }),
+    )
+    .await;
+    let listed_body: Value =
+        serde_json::from_str(listed["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(listed_body["uploads"].as_array().unwrap().len(), 1);
+    assert_eq!(listed_body["uploads"][0]["id"], id1);
+
+    let listed_elf = mcp_call(
+        5,
+        "tools/call",
+        json!({ "name": "list_uploads", "arguments": { "kind": "elf" } }),
+    )
+    .await;
+    let listed_elf_body: Value =
+        serde_json::from_str(listed_elf["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap();
+    assert!(listed_elf_body["uploads"].as_array().unwrap().is_empty());
+
+    // 4. delete_upload removes the artifact from store and disk.
+    let del1 = mcp_call(
+        6,
+        "tools/call",
+        json!({ "name": "delete_upload", "arguments": { "upload_id": id1 } }),
+    )
+    .await;
+    let del1_body: Value =
+        serde_json::from_str(del1["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(del1_body, json!({ "ok": true }));
+    assert!(!path1.exists(), "delete_upload must delete artifact file from disk");
+
+    // 5. Upload a second artifact and verify DELETE /mcp cleans it up from the temp dir.
+    let up2 = mcp_call(
+        7,
+        "tools/call",
+        json!({
+            "name": "upload_artifact",
+            "arguments": {
+                "filename": "app.elf",
+                "data_base64": BASE64_STANDARD.encode(b"\x7fELFdummy"),
+            }
+        }),
+    )
+    .await;
+    let rec2: Value =
+        serde_json::from_str(up2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let path2 = PathBuf::from(rec2["path"].as_str().unwrap());
+    assert_eq!(rec2["kind"], "elf");
+    assert!(path2.exists());
+
+    let del_resp = http_request(addr, "DELETE", "/mcp", &[("Mcp-Session-Id", &sid)], b"").await;
+    assert_eq!(del_resp.status, 200);
+    assert!(!path2.exists(), "DELETE /mcp must delete uploaded artifact files");
+
+    let _ = tx.send(());
+    task.await.unwrap();
+    assert!(!temp_root.exists(), "shutdown must delete server temp_root");
+    let _ = std::fs::remove_dir_all(&parent_base);
 }
