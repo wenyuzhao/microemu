@@ -41,6 +41,8 @@ kind = "sd-spi"
 id = "sdcard"
 spi_bus = "sd"
 cs = 47
+power = 6
+power_active_low = true
 
 [network]
 wifi = true
@@ -52,11 +54,10 @@ type = "uc8279c"
 spi_bus = "epd"
 width = 768
 height = 552
-cs = 41
-dc = 13
-rst = 14
-busy = 21
-power = 6
+cs = 21
+dc = 14
+rst = 13
+busy = 41
 
 [[peripherals]]
 id = "touch"
@@ -65,7 +66,8 @@ i2c_bus = "internal"
 address = 0x40
 width = 552
 height = 768
-int = 3
+int = 9
+rst = 3
 
 [[peripherals]]
 id = "frontlight"

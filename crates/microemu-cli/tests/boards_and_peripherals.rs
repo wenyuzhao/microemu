@@ -1278,3 +1278,378 @@ fn ssd1677_watches_and_updates_mcu_power_pin() {
     epd.on_gpio(47, true, 2_000, &mut actions);
     assert_eq!(epd.snapshot().state["powered"], true);
 }
+
+#[test]
+fn co5300_manual_gpio_cs_multi_transfer_qspi_framing() {
+    let mut co = Co5300::new(
+        "amoled".into(),
+        8,
+        8,
+        2,
+        0,
+        true,
+        39,
+        40,
+        Some(41),
+        Some(42),
+        Some(46),
+        Some(45),
+        Some(PinRef::Mcu(38)),
+        Some(PinRef::Mcu(10)),
+        Some(PinRef::Mcu(11)),
+    );
+    assert!(co.claims().gpio.watch_pins.contains(&39));
+
+    let mut actions = Vec::new();
+    let spi = |tx: Vec<u8>, sim_time_ns: u64| SpiTransferRequest {
+        cs_pin: 39,
+        tx,
+        rx_len: 0,
+        gpio_levels: 0,
+        cmd: None,
+        cmd_bits: 0,
+        addr: None,
+        addr_bits: 0,
+        dummy_bits: 0,
+        cs_held: false,
+        sim_time_ns,
+    };
+
+    // LovyanGFX Panel_AMOLED sets brightness (0x51 = 0x80) via 1-byte transfers with cs_held=false
+    co.on_gpio(39, false, 100, &mut actions);
+    for b in [0x02u8, 0x00, 0x51, 0x00, 0x80] {
+        co.on_spi(&spi(vec![b], 200), &mut actions);
+    }
+    co.on_gpio(39, true, 300, &mut actions);
+    assert_eq!(co.snapshot().state["brightness"], 0x80);
+
+    // Set column window [2..3] via 0x2A (4 separate 1B header + 4 separate 1B param transfers)
+    co.on_gpio(39, false, 400, &mut actions);
+    for b in [0x02u8, 0x00, 0x2A, 0x00, 0x00, 0x02, 0x00, 0x03] {
+        co.on_spi(&spi(vec![b], 500), &mut actions);
+    }
+    co.on_gpio(39, true, 600, &mut actions);
+
+    // Set row window [0..1] via 0x2B
+    co.on_gpio(39, false, 700, &mut actions);
+    for b in [0x02u8, 0x00, 0x2B, 0x00, 0x00, 0x00, 0x00, 0x01] {
+        co.on_spi(&spi(vec![b], 800), &mut actions);
+    }
+    co.on_gpio(39, true, 900, &mut actions);
+
+    // Pixel write: [0x32, 0x00, 0x2C, 0x00] followed by separate DMA pixel chunks (cs_held=false)
+    co.on_gpio(39, false, 1_000, &mut actions);
+    co.on_spi(&spi(vec![0x32, 0x00, 0x2C, 0x00], 1_100), &mut actions);
+    co.on_spi(&spi(vec![0xF8, 0x00], 1_200), &mut actions); // pure red
+    co.on_spi(&spi(vec![0x00, 0x1F], 1_300), &mut actions); // pure blue
+    co.on_gpio(39, true, 1_400, &mut actions);
+
+    co.tick(16_666_667, &mut actions);
+    let fb = co.framebuffer().unwrap();
+    // Brightness 0x80 / 0xFF (~128) scales 255 -> 128
+    assert_eq!(&fb.rgb[0..3], &[128, 0, 0]);
+    assert_eq!(&fb.rgb[3..6], &[0, 0, 128]);
+}
+
+#[test]
+fn gslx680_scan_counter_advances_after_dsp_start() {
+    let mut touch = Gslx680::new(
+        "touch".into(),
+        0x40,
+        2,
+        1,
+        552,
+        768,
+        Some(PinRef::Mcu(9)),
+        Some(PinRef::Mcu(3)),
+    );
+    let i2c = |write: Vec<u8>, read_len: usize, sim_time_ns: u64| I2cTransferRequest {
+        address: 0x40,
+        sda: 2,
+        scl: 1,
+        write,
+        read_len,
+        sim_time_ns,
+    };
+    let mut actions = Vec::new();
+
+    // Stop DSP -> scan counter resets to 0 and stays frozen at 0
+    touch.on_i2c(&i2c(vec![0xE0, 0x88], 0, 1_000_000), &mut actions);
+    let c0 = u32::from_le_bytes(
+        touch
+            .on_i2c(&i2c(vec![0xB4], 4, 5_000_000), &mut actions)
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    );
+    assert_eq!(c0, 0);
+
+    // Start DSP (0xE0 = 0x00): ready after +20 ms
+    touch.on_i2c(&i2c(vec![0xE0, 0x00], 0, 10_000_000), &mut actions);
+    assert_eq!(
+        touch
+            .on_i2c(&i2c(vec![0xB0], 4, 20_000_000), &mut actions)
+            .unwrap(),
+        vec![0x00; 4]
+    );
+    assert_eq!(
+        touch
+            .on_i2c(&i2c(vec![0xB0], 4, 30_000_000), &mut actions)
+            .unwrap(),
+        vec![0x5A; 4]
+    );
+
+    let c1 = u32::from_le_bytes(
+        touch
+            .on_i2c(&i2c(vec![0xB4], 4, 30_000_000), &mut actions)
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    );
+    let c2 = u32::from_le_bytes(
+        touch
+            .on_i2c(&i2c(vec![0xB4], 4, 31_000_000), &mut actions)
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    );
+    let c3 = u32::from_le_bytes(
+        touch
+            .on_i2c(&i2c(vec![0xB4], 4, 80_000_000), &mut actions)
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    );
+    assert!(c1 > 0);
+    assert!(c2 > c1);
+    assert!(c3 > c2);
+}
+
+#[test]
+fn bq27220_byte_addressed_data_memory_supports_single_byte_params() {
+    let i2c_at = |write: Vec<u8>, read_len: usize| I2cTransferRequest {
+        address: 0x55,
+        sda: 1,
+        scl: 0,
+        write,
+        read_len,
+        sim_time_ns: 0,
+    };
+    let mut actions = Vec::new();
+    let mut fg = Bq27220::new("fg".into(), 0x55, 1, 0, 4050, 85, 750, false, None);
+
+    // Unseal & enter CFGUPDATE
+    fg.on_i2c(&i2c_at(vec![0x00, 0x14, 0x04], 0), &mut actions);
+    fg.on_i2c(&i2c_at(vec![0x00, 0x72, 0x36], 0), &mut actions);
+    fg.on_i2c(&i2c_at(vec![0x00, 0x90, 0x00], 0), &mut actions);
+
+    // Write 1-byte parameter (FCClearRSOC = 99) to 0x92C8 and verify adjacent byte 0x92C9
+    fg.on_i2c(&i2c_at(vec![0x3E, 0xC9, 0x92], 0), &mut actions);
+    fg.on_i2c(&i2c_at(vec![0x40, 0x42], 0), &mut actions);
+    fg.on_i2c(&i2c_at(vec![0x3E, 0xC8, 0x92], 0), &mut actions);
+    fg.on_i2c(&i2c_at(vec![0x40, 99], 0), &mut actions);
+    fg.on_i2c(&i2c_at(vec![0x60, 0x00, 5], 0), &mut actions); // checksum/len must not clobber adjacent byte
+
+    fg.on_i2c(&i2c_at(vec![0x3E, 0xC8, 0x92], 0), &mut actions);
+    assert_eq!(
+        fg.on_i2c(&i2c_at(vec![0x40], 2), &mut actions).unwrap(),
+        vec![99, 0x42]
+    );
+}
+
+#[test]
+fn m5pm1_reports_full_16bit_vbat_and_vin_above_4095mv() {
+    let mut pm1 = M5pm1::new("pm1".into(), 0x6E, 3, 2, 4100, 1250, true, None, false);
+    let mut actions = Vec::new();
+    let vbat = pm1
+        .on_i2c(
+            &I2cTransferRequest {
+                address: 0x6E,
+                sda: 3,
+                scl: 2,
+                write: vec![0x22],
+                read_len: 2,
+                sim_time_ns: 0,
+            },
+            &mut actions,
+        )
+        .unwrap();
+    assert_eq!(u16::from_le_bytes([vbat[0], vbat[1]]), 4100);
+    let vin = pm1
+        .on_i2c(
+            &I2cTransferRequest {
+                address: 0x6E,
+                sda: 3,
+                scl: 2,
+                write: vec![0x24],
+                read_len: 2,
+                sim_time_ns: 0,
+            },
+            &mut actions,
+        )
+        .unwrap();
+    assert_eq!(u16::from_le_bytes([vin[0], vin[1]]), 5000);
+}
+
+fn send_spi(
+    dev: &mut dyn Peripheral,
+    dc_pin: u8,
+    dc_high: bool,
+    tx: Vec<u8>,
+    sim_time_ns: u64,
+    actions: &mut Vec<microemu_core::PeripheralAction>,
+) {
+    let gpio_levels = if dc_high { 1u64 << dc_pin } else { 0 };
+    dev.on_spi(
+        &SpiTransferRequest {
+            cs_pin: 0,
+            tx,
+            rx_len: 0,
+            gpio_levels,
+            cmd: None,
+            cmd_bits: 0,
+            addr: None,
+            addr_bits: 0,
+            dummy_bits: 0,
+            cs_held: false,
+            sim_time_ns,
+        },
+        actions,
+    );
+}
+
+#[test]
+fn ssd1677_am_y_mode_advances_x_column_on_y_wrap() {
+    let mut ssd = Ssd1677::new(
+        "epd".into(),
+        16,
+        2,
+        16,
+        17,
+        15,
+        Some(14),
+        None,
+        Some(PinRef::Mcu(18)),
+        None,
+    );
+    let mut actions = Vec::new();
+    // AM=1, Y-inc, X-inc (0x07), full window x=[0..15], y=[0..1]
+    send_spi(&mut ssd, 17, false, vec![0x11], 100, &mut actions);
+    send_spi(&mut ssd, 17, true, vec![0x07], 100, &mut actions);
+    send_spi(&mut ssd, 17, false, vec![0x4E], 100, &mut actions);
+    send_spi(&mut ssd, 17, true, vec![0x00, 0x00], 100, &mut actions);
+    send_spi(&mut ssd, 17, false, vec![0x4F], 100, &mut actions);
+    send_spi(&mut ssd, 17, true, vec![0x00, 0x00], 100, &mut actions);
+    // Write 4 bytes: (x=0,y=0)=black, (x=0,y=1)=white, (x=8,y=0)=white, (x=8,y=1)=black
+    send_spi(&mut ssd, 17, false, vec![0x24], 100, &mut actions);
+    send_spi(
+        &mut ssd,
+        17,
+        true,
+        vec![0x00, 0xFF, 0xFF, 0x00],
+        100,
+        &mut actions,
+    );
+    send_spi(&mut ssd, 17, false, vec![0x26], 100, &mut actions);
+    send_spi(&mut ssd, 17, false, vec![0x4E], 100, &mut actions);
+    send_spi(&mut ssd, 17, true, vec![0x00, 0x00], 100, &mut actions);
+    send_spi(&mut ssd, 17, false, vec![0x4F], 100, &mut actions);
+    send_spi(&mut ssd, 17, true, vec![0x00, 0x00], 100, &mut actions);
+    send_spi(&mut ssd, 17, false, vec![0x26], 100, &mut actions);
+    send_spi(
+        &mut ssd,
+        17,
+        true,
+        vec![0x00, 0xFF, 0xFF, 0x00],
+        100,
+        &mut actions,
+    );
+    send_spi(&mut ssd, 17, false, vec![0x20], 1_000_000, &mut actions);
+    ssd.tick(1_300_000_000, &mut actions);
+    let fb = ssd.framebuffer().unwrap();
+    assert!(fb.rgb[0] < 32); // (0, 0) black
+    assert!(fb.rgb[8 * 3] > 200); // (8, 0) white
+    assert!(fb.rgb[16 * 3] > 200); // (0, 1) white
+    assert!(fb.rgb[(16 + 8) * 3] < 32); // (8, 1) black
+}
+
+#[test]
+fn ed2208_pipelined_power_off_does_not_abort_refresh() {
+    let mut epd = Ed2208::new(
+        "epd".into(),
+        4,
+        2,
+        44,
+        43,
+        15,
+        Some(13),
+        Some(PinRef::Mcu(12)),
+        Some(PinRef::Mcu(11)),
+        None,
+    );
+    let mut actions = Vec::new();
+    // Write 4 bytes (4x2 4bpp): 0x0 = black, 0x3 = red
+    send_spi(&mut epd, 43, false, vec![0x10], 1_000, &mut actions);
+    send_spi(
+        &mut epd,
+        43,
+        true,
+        vec![0x00, 0x33, 0x33, 0x00],
+        1_000,
+        &mut actions,
+    );
+    // Pipeline DISPLAY_REFRESH (0x12) immediately followed by POWER_OFF (0x02)
+    send_spi(&mut epd, 43, false, vec![0x12], 1_000_000, &mut actions);
+    send_spi(&mut epd, 43, true, vec![0x00], 1_003_000, &mut actions);
+    send_spi(&mut epd, 43, false, vec![0x02], 1_006_000, &mut actions);
+    send_spi(&mut epd, 43, true, vec![0x00], 1_009_000, &mut actions);
+
+    // Must still complete the 15s refresh rather than aborting at 100ms
+    epd.tick(200_000_000, &mut actions);
+    assert!(epd.framebuffer().unwrap().busy);
+    assert_eq!(epd.framebuffer().unwrap().refresh_count, 0);
+
+    epd.tick(16_000_000_000, &mut actions);
+    let fb = epd.framebuffer().unwrap();
+    assert!(!fb.busy);
+    assert_eq!(fb.refresh_count, 1);
+    assert!(fb.rgb[0] < 40); // (0,0) black
+    assert!(fb.rgb[2 * 3] > 140 && fb.rgb[2 * 3 + 1] < 80); // (2,0) red
+}
+
+#[test]
+fn ssd1677_x_decrement_reverses_bit_order_within_byte() {
+    let mut ssd = Ssd1677::new(
+        "epd".into(),
+        16,
+        1,
+        16,
+        17,
+        15,
+        Some(14),
+        None,
+        Some(PinRef::Mcu(18)),
+        None,
+    );
+    let mut actions = Vec::new();
+    // DE=0x02: X-decrement, Y-increment, AM=X
+    send_spi(&mut ssd, 17, false, vec![0x11], 100, &mut actions);
+    send_spi(&mut ssd, 17, true, vec![0x02], 100, &mut actions);
+    send_spi(&mut ssd, 17, false, vec![0x44], 100, &mut actions);
+    send_spi(&mut ssd, 17, true, vec![15, 0, 0, 0], 100, &mut actions);
+    send_spi(&mut ssd, 17, false, vec![0x4E], 100, &mut actions);
+    send_spi(&mut ssd, 17, true, vec![15, 0], 100, &mut actions);
+    send_spi(&mut ssd, 17, false, vec![0x4F], 100, &mut actions);
+    send_spi(&mut ssd, 17, true, vec![0, 0], 100, &mut actions);
+    // Bypass red RAM so only BW controls output
+    send_spi(&mut ssd, 17, false, vec![0x21], 100, &mut actions);
+    send_spi(&mut ssd, 17, true, vec![0x40], 100, &mut actions);
+    // First byte targets x=15..8 with bit7 (MSB) at x=15 = black (0), rest white (1)
+    send_spi(&mut ssd, 17, false, vec![0x24], 100, &mut actions);
+    send_spi(&mut ssd, 17, true, vec![0x7F, 0xFF], 100, &mut actions);
+    send_spi(&mut ssd, 17, false, vec![0x20], 1_000_000, &mut actions);
+    ssd.tick(1_300_000_000, &mut actions);
+    let fb = ssd.framebuffer().unwrap();
+    assert!(fb.rgb[15 * 3] < 32); // x=15 black
+    assert!(fb.rgb[8 * 3] > 200); // x=8 white
+}

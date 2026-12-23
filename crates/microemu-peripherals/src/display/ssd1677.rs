@@ -181,50 +181,68 @@ impl Ssd1677 {
     }
 
     fn write_ram_byte(&mut self, is_red: bool, byte: u8) {
+        let x_inc = (self.data_entry & 0x01) != 0;
+        let y_inc = (self.data_entry & 0x02) != 0;
+        let am_y = (self.data_entry & 0x04) != 0;
         let rb = self.row_bytes();
         let x_byte = (self.x_cnt as usize) / 8;
         let y = self.y_cnt as usize;
         if y < self.fb.height as usize && x_byte < rb {
             let idx = y * rb + x_byte;
+            // In X-decrement mode (ID0=0), SSD1677 maps MSB..LSB across decreasing X.
+            let stored = if x_inc { byte } else { byte.reverse_bits() };
             if is_red {
-                self.ram_red[idx] = byte;
+                self.ram_red[idx] = stored;
             } else {
-                self.ram_bw[idx] = byte;
+                self.ram_bw[idx] = stored;
             }
         }
-        let x_inc = (self.data_entry & 0x01) != 0;
-        let y_inc = (self.data_entry & 0x02) != 0;
-        let am_y = (self.data_entry & 0x04) != 0;
         if !am_y {
-            if x_inc {
-                if self.x_cnt + 8 <= self.x_end {
-                    self.x_cnt += 8;
-                } else {
-                    self.x_cnt = self.x_start;
-                    self.step_y(y_inc);
-                }
-            } else if self.x_cnt >= self.x_start + 8 {
-                self.x_cnt -= 8;
-            } else {
-                self.x_cnt = self.x_end;
+            if self.step_x(x_inc) {
                 self.step_y(y_inc);
             }
-        } else {
-            self.step_y(y_inc);
+        } else if self.step_y(y_inc) {
+            self.step_x(x_inc);
         }
     }
 
-    fn step_y(&mut self, y_inc: bool) {
-        if y_inc {
-            if self.y_cnt < self.y_end {
-                self.y_cnt += 1;
+    fn step_x(&mut self, x_inc: bool) -> bool {
+        let lo = self.x_start.min(self.x_end);
+        let hi = self.x_start.max(self.x_end);
+        if x_inc {
+            if self.x_cnt + 8 <= hi {
+                self.x_cnt += 8;
+                false
             } else {
-                self.y_cnt = self.y_start;
+                self.x_cnt = lo;
+                true
             }
-        } else if self.y_cnt > self.y_start {
-            self.y_cnt -= 1;
+        } else if self.x_cnt >= lo + 8 {
+            self.x_cnt -= 8;
+            false
         } else {
-            self.y_cnt = self.y_end;
+            self.x_cnt = hi;
+            true
+        }
+    }
+
+    fn step_y(&mut self, y_inc: bool) -> bool {
+        let lo = self.y_start.min(self.y_end);
+        let hi = self.y_start.max(self.y_end);
+        if y_inc {
+            if self.y_cnt < hi {
+                self.y_cnt += 1;
+                false
+            } else {
+                self.y_cnt = lo;
+                true
+            }
+        } else if self.y_cnt > lo {
+            self.y_cnt -= 1;
+            false
+        } else {
+            self.y_cnt = hi;
+            true
         }
     }
 

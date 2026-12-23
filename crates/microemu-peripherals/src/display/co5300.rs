@@ -45,6 +45,11 @@ pub struct Co5300 {
     y: u16,
     odd: Vec<u8>,
     frame_head: Vec<u8>,
+    cmd_params: Vec<u8>,
+    in_pixel_write: bool,
+    cmd_executed: bool,
+    cs_gpio_seen: bool,
+    cs_low: bool,
     last_vsync_ns: u64,
 }
 
@@ -105,6 +110,11 @@ impl Co5300 {
             y: offset_y,
             odd: Vec::new(),
             frame_head: Vec::new(),
+            cmd_params: Vec::new(),
+            in_pixel_write: false,
+            cmd_executed: false,
+            cs_gpio_seen: false,
+            cs_low: false,
             last_vsync_ns: 0,
         }
     }
@@ -123,7 +133,32 @@ impl Co5300 {
         self.y = self.ys;
         self.odd.clear();
         self.frame_head.clear();
+        self.cmd_params.clear();
+        self.in_pixel_write = false;
+        self.cmd_executed = false;
         self.gram_dirty = true;
+    }
+
+    fn expected_param_len(cmd: u8) -> Option<usize> {
+        match cmd {
+            0x01 | 0x10 | 0x11 | 0x12 | 0x13 | 0x20 | 0x21 | 0x28 | 0x29 => Some(0),
+            0x34 | 0x35 | 0x36 | 0x3A | 0x51 | 0x53 | 0x55 | 0xFE => Some(1),
+            0x44 => Some(2),
+            0x2A | 0x2B | 0x30 | 0x31 => Some(4),
+            _ => None,
+        }
+    }
+
+    fn end_spi_frame(&mut self, sim_time_ns: u64) {
+        if !self.cmd_executed && self.frame_head.len() == 4 && !self.in_pixel_write {
+            let cmd = self.cur_cmd;
+            let params = std::mem::take(&mut self.cmd_params);
+            self.exec_cmd(cmd, &params, sim_time_ns);
+        }
+        self.frame_head.clear();
+        self.cmd_params.clear();
+        self.in_pixel_write = false;
+        self.cmd_executed = false;
     }
 
     fn exec_cmd(&mut self, cmd: u8, params: &[u8], sim_time_ns: u64) {
@@ -263,6 +298,7 @@ impl Peripheral for Co5300 {
         if let Some(PinRef::Mcu(p)) = self.te {
             gpio.drive_pins.push(p);
         }
+        gpio.watch_pins.push(self.cs);
         for p in [&self.rst, &self.power].into_iter().flatten() {
             match p {
                 PinRef::Mcu(g) => gpio.watch_pins.push(*g),
@@ -321,29 +357,87 @@ impl Peripheral for Co5300 {
             } else if !req.tx.is_empty() {
                 self.write_pixels(&req.tx);
             }
-            if !req.cs_held {
+            if !req.cs_held && !self.cs_low {
                 self.frame_head.clear();
+                self.cmd_params.clear();
+                self.in_pixel_write = false;
+                self.cmd_executed = false;
             }
             return Some(vec![0u8; req.rx_len]);
         }
 
         let mut tx = req.tx.as_slice();
-        if self.frame_head.len() < 4 {
+        if self.in_pixel_write {
+            if !tx.is_empty() {
+                self.write_pixels(tx);
+            }
+        } else if self.frame_head.len() < 4 {
             let need = (4 - self.frame_head.len()).min(tx.len());
             self.frame_head.extend_from_slice(&tx[..need]);
             tx = &tx[need..];
             if self.frame_head.len() == 4 {
                 let dcs_cmd = self.frame_head[2];
-                self.exec_cmd(dcs_cmd, tx, req.sim_time_ns);
+                self.cur_cmd = dcs_cmd;
+                self.cmd_params.clear();
+                self.cmd_executed = false;
+                if matches!(dcs_cmd, 0x2C | 0x3C) {
+                    self.in_pixel_write = true;
+                    self.exec_cmd(dcs_cmd, tx, req.sim_time_ns);
+                    self.cmd_executed = true;
+                } else {
+                    self.in_pixel_write = false;
+                    self.cmd_params.extend_from_slice(tx);
+                    if let Some(expected) = Self::expected_param_len(dcs_cmd)
+                        && self.cmd_params.len() >= expected
+                    {
+                        let params = std::mem::take(&mut self.cmd_params);
+                        self.exec_cmd(dcs_cmd, &params, req.sim_time_ns);
+                        self.cmd_executed = true;
+                    }
+                }
             }
-        } else if !tx.is_empty() && matches!(self.cur_cmd, 0x2C | 0x3C) {
-            self.write_pixels(tx);
+        } else if !tx.is_empty() {
+            self.cmd_params.extend_from_slice(tx);
+            if !self.cmd_executed
+                && let Some(expected) = Self::expected_param_len(self.cur_cmd)
+                && self.cmd_params.len() >= expected
+            {
+                let cmd = self.cur_cmd;
+                let params = std::mem::take(&mut self.cmd_params);
+                self.exec_cmd(cmd, &params, req.sim_time_ns);
+                self.cmd_executed = true;
+            }
         }
 
-        if !req.cs_held {
-            self.frame_head.clear();
+        // Preserve compatibility with single-transfer callers (such as unit tests) that
+        // never toggle CS via `on_gpio`: once a command completes, reset framing state.
+        if !self.cs_gpio_seen && !req.cs_held && self.cmd_executed {
+            self.end_spi_frame(req.sim_time_ns);
         }
         Some(vec![0u8; req.rx_len])
+    }
+
+    fn on_gpio(
+        &mut self,
+        pin: u8,
+        high: bool,
+        sim_time_ns: u64,
+        _actions: &mut Vec<PeripheralAction>,
+    ) {
+        if pin == self.cs {
+            self.cs_gpio_seen = true;
+            self.cs_low = !high;
+            if high {
+                self.end_spi_frame(sim_time_ns);
+            }
+        }
+        if self.rst == Some(PinRef::Mcu(pin)) && !high {
+            self.reset_state(sim_time_ns);
+        }
+        if self.power == Some(PinRef::Mcu(pin)) {
+            self.powered = high;
+            self.gram_dirty = true;
+        }
     }
 
     fn on_virtual_pin(

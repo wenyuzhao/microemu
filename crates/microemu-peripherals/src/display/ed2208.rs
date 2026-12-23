@@ -259,9 +259,12 @@ impl Ed2208 {
         self.cmd_args.clear();
         match cmd {
             0x02 => {
-                // POWER_OFF
-                self.refresh_in_flight = false;
-                self.start_busy(sim_time_ns, POWER_OFF_NS, actions);
+                // POWER_OFF: firmwares (e.g. M5PaperColor) may pipeline 0x02 right after 0x12
+                // while waiting for BUSY_N at the end; real ED2208 completes the in-flight
+                // refresh before powering down rather than aborting it.
+                if !self.refresh_in_flight {
+                    self.start_busy(sim_time_ns, POWER_OFF_NS, actions);
+                }
             }
             0x04 => {
                 // POWER_ON

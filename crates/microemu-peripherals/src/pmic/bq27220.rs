@@ -79,7 +79,7 @@ pub struct Bq27220 {
     mac_buf: [u8; 32],
     mac_sum: u8,
     mac_len: u8,
-    data_memory: BTreeMap<u16, [u8; 2]>,
+    data_memory: BTreeMap<u16, u8>,
 }
 
 impl Bq27220 {
@@ -96,8 +96,11 @@ impl Bq27220 {
         int: Option<PinRef>,
     ) -> Self {
         let mut data_memory = BTreeMap::new();
-        data_memory.insert(DM_FULL_CHARGE_CAP, design_capacity_mah.to_be_bytes());
-        data_memory.insert(DM_DESIGN_CAP, design_capacity_mah.to_be_bytes());
+        let cap_be = design_capacity_mah.to_be_bytes();
+        data_memory.insert(DM_FULL_CHARGE_CAP, cap_be[0]);
+        data_memory.insert(DM_FULL_CHARGE_CAP + 1, cap_be[1]);
+        data_memory.insert(DM_DESIGN_CAP, cap_be[0]);
+        data_memory.insert(DM_DESIGN_CAP + 1, cap_be[1]);
         let mut s = Self {
             id,
             address,
@@ -210,31 +213,48 @@ impl Bq27220 {
         }
     }
 
+    fn read_dm_u16_be(&self, addr: u16) -> u16 {
+        let hi = self.data_memory.get(&addr).copied().unwrap_or(0);
+        let lo = self
+            .data_memory
+            .get(&addr.wrapping_add(1))
+            .copied()
+            .unwrap_or(0);
+        u16::from_be_bytes([hi, lo])
+    }
+
     fn select_data_memory(&mut self, addr: u16) {
         self.selected_mac_addr = Some(addr);
         self.mac_buf = [0u8; 32];
-        if let Some(&val) = self.data_memory.get(&addr) {
-            self.mac_buf[0] = val[0];
-            self.mac_buf[1] = val[1];
-            self.mac_len = 4;
-            self.mac_sum = Self::compute_mac_checksum(addr, &val);
-        } else {
-            self.mac_len = 4;
-            self.mac_sum = Self::compute_mac_checksum(addr, &self.mac_buf[0..2]);
+        for (i, dst) in self.mac_buf.iter_mut().enumerate() {
+            *dst = self
+                .data_memory
+                .get(&addr.wrapping_add(i as u16))
+                .copied()
+                .unwrap_or(0);
         }
+        self.mac_len = 4;
+        self.mac_sum = Self::compute_mac_checksum(addr, &self.mac_buf[0..2]);
     }
 
-    fn commit_selected_data_memory(&mut self) {
+    fn commit_selected_data_memory(&mut self, offset: usize, len: usize) {
         if let Some(addr) = self.selected_mac_addr {
-            let val = [self.mac_buf[0], self.mac_buf[1]];
-            self.data_memory.insert(addr, val);
-            let be_val = u16::from_be_bytes(val);
-            match addr {
-                DM_DESIGN_CAP => self.design_capacity_mah = be_val,
-                DM_FULL_CHARGE_CAP => self.full_charge_capacity_mah = be_val,
-                _ => {}
+            let end = offset.saturating_add(len).min(self.mac_buf.len());
+            for i in offset..end {
+                self.data_memory
+                    .insert(addr.wrapping_add(i as u16), self.mac_buf[i]);
             }
-            self.mac_sum = Self::compute_mac_checksum(addr, &val);
+            let write_start = addr.wrapping_add(offset as u16);
+            let write_end = addr.wrapping_add(end as u16);
+            if write_start < DM_DESIGN_CAP + 2 && write_end > DM_DESIGN_CAP {
+                self.design_capacity_mah = self.read_dm_u16_be(DM_DESIGN_CAP);
+            }
+            if write_start < DM_FULL_CHARGE_CAP + 2 && write_end > DM_FULL_CHARGE_CAP {
+                self.full_charge_capacity_mah = self.read_dm_u16_be(DM_FULL_CHARGE_CAP);
+            }
+            if end > 0 {
+                self.mac_sum = Self::compute_mac_checksum(addr, &self.mac_buf[..end]);
+            }
         }
     }
 
@@ -343,30 +363,31 @@ impl Peripheral for Bq27220 {
                     } else {
                         self.select_data_memory(addr);
                         if payload.len() > 2 {
-                            for (i, &b) in payload[2..].iter().take(self.mac_buf.len()).enumerate()
-                            {
+                            let written = payload[2..].len().min(self.mac_buf.len());
+                            for (i, &b) in payload[2..2 + written].iter().enumerate() {
                                 self.mac_buf[i] = b;
                             }
                             self.mac_len = (payload.len() as u8).saturating_add(2);
-                            self.commit_selected_data_memory();
+                            self.commit_selected_data_memory(0, written);
                         }
                     }
                 }
                 REG_MAC_DATA..=REG_MAC_DATA_END if !payload.is_empty() => {
                     let start = self.reg_ptr as usize - REG_MAC_DATA;
+                    let mut written = 0usize;
                     for (i, &b) in payload.iter().enumerate() {
                         if start + i < self.mac_buf.len() {
                             self.mac_buf[start + i] = b;
+                            written += 1;
                         }
                     }
-                    self.commit_selected_data_memory();
+                    self.commit_selected_data_memory(start, written);
                 }
                 REG_MAC_DATA_SUM if !payload.is_empty() => {
                     self.mac_sum = payload[0];
                     if payload.len() >= 2 {
                         self.mac_len = payload[1];
                     }
-                    self.commit_selected_data_memory();
                 }
                 _ => {}
             }

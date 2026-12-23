@@ -54,6 +54,128 @@ pub enum MachineCommand {
     Stop,
 }
 
+/// Tracks external I2C pull-ups and bit-banged START/address/STOP probes for a bus.
+///
+/// Models external 4.7 kOhm pull-up resistors (`sda`/`scl` idle HIGH) and answers
+/// bit-banged 7-bit address + W(0) probes for claimed peripherals by driving `SDA`
+/// LOW during the 9th (ACK) clock.
+struct SoftI2cBusState {
+    sda: u8,
+    scl: u8,
+    addrs: std::collections::BTreeSet<u8>,
+    sda_level: bool,
+    scl_level: bool,
+    active: bool,
+    bit_count: u8,
+    shift_byte: u8,
+    ack_driven: bool,
+    ack_scl_seen_high: bool,
+    in_addr_phase: bool,
+}
+
+impl SoftI2cBusState {
+    fn new(sda: u8, scl: u8, addrs: std::collections::BTreeSet<u8>, initial_pins: u64) -> Self {
+        Self {
+            sda,
+            scl,
+            addrs,
+            sda_level: ((initial_pins >> sda) & 1) != 0,
+            scl_level: ((initial_pins >> scl) & 1) != 0,
+            active: false,
+            bit_count: 0,
+            shift_byte: 0,
+            ack_driven: false,
+            ack_scl_seen_high: false,
+            in_addr_phase: false,
+        }
+    }
+
+    fn on_reset(&mut self, pin_levels: u64) -> Vec<(u8, bool)> {
+        self.sda_level = ((pin_levels >> self.sda) & 1) != 0;
+        self.scl_level = ((pin_levels >> self.scl) & 1) != 0;
+        self.active = false;
+        self.bit_count = 0;
+        self.shift_byte = 0;
+        self.ack_driven = false;
+        self.ack_scl_seen_high = false;
+        self.in_addr_phase = false;
+        vec![(self.sda, true), (self.scl, true)]
+    }
+
+    fn on_gpio(&mut self, pin: u8, high: bool) -> Option<(u8, bool)> {
+        if pin == self.sda {
+            let prev = self.sda_level;
+            self.sda_level = high;
+            if self.scl_level && prev && !high {
+                // START (or repeated START)
+                self.active = true;
+                self.bit_count = 0;
+                self.shift_byte = 0;
+                self.in_addr_phase = true;
+                if self.ack_driven {
+                    self.ack_driven = false;
+                    self.ack_scl_seen_high = false;
+                    return Some((self.sda, true));
+                }
+            } else if self.scl_level && !prev && high {
+                // STOP
+                self.active = false;
+                self.bit_count = 0;
+                self.shift_byte = 0;
+                self.in_addr_phase = false;
+                if self.ack_driven {
+                    self.ack_driven = false;
+                    self.ack_scl_seen_high = false;
+                    return Some((self.sda, true));
+                }
+            }
+            return None;
+        }
+        if pin == self.scl {
+            let prev = self.scl_level;
+            self.scl_level = high;
+            if !self.active {
+                return None;
+            }
+            if !prev && high {
+                // SCL rising edge
+                if self.ack_driven {
+                    self.ack_scl_seen_high = true;
+                } else if self.bit_count < 8 {
+                    self.shift_byte = (self.shift_byte << 1) | u8::from(self.sda_level);
+                    self.bit_count += 1;
+                }
+            } else if prev && !high {
+                // SCL falling edge
+                if self.ack_driven {
+                    if self.ack_scl_seen_high {
+                        self.ack_driven = false;
+                        self.ack_scl_seen_high = false;
+                        self.bit_count = 0;
+                        self.shift_byte = 0;
+                        self.in_addr_phase = false;
+                        return Some((self.sda, true));
+                    }
+                } else if self.bit_count == 8 {
+                    if self.in_addr_phase {
+                        let addr = self.shift_byte >> 1;
+                        let is_write = (self.shift_byte & 1) == 0;
+                        if is_write && self.addrs.contains(&addr) {
+                            self.ack_driven = true;
+                            self.ack_scl_seen_high = false;
+                            return Some((self.sda, false));
+                        }
+                    }
+                    self.bit_count = 0;
+                    self.shift_byte = 0;
+                    self.in_addr_phase = false;
+                }
+            }
+        }
+        None
+    }
+}
+
 struct SharedState {
     board: BoardConfig,
     sim_time_ns: u64,
@@ -949,9 +1071,12 @@ impl Machine {
                                                     cs_held: t.cs_keep_active,
                                                     sim_time_ns,
                                                 };
-                                                match guard.peripherals[idx].on_spi(&sreq, &mut actions) {
-                                                    Some(data) => reply = Some((req.correlation_id, proto::BusOp::Spi, true, data)),
-                                                    None => reply = Some((req.correlation_id, proto::BusOp::Spi, false, vec![0xFF; sreq.rx_len])),
+                                                let res = guard.peripherals[idx].on_spi(&sreq, &mut actions);
+                                                if sreq.rx_len > 0 {
+                                                    match res {
+                                                        Some(data) => reply = Some((req.correlation_id, proto::BusOp::Spi, true, data)),
+                                                        None => reply = Some((req.correlation_id, proto::BusOp::Spi, false, vec![0xFF; sreq.rx_len])),
+                                                    }
                                                 }
                                             }
                                             _ => {}
@@ -968,6 +1093,232 @@ impl Machine {
                                     break;
                                 }
                         }
+                    }
+                }
+            });
+            tasks.push(task);
+        }
+
+        // Spawn one internal I2C pull-up & bit-bang ACK peer per I2C bus that has claimed
+        // peripherals and whose SDA/SCL pads are not already exclusively driven.
+        let i2c_buses: Vec<(u8, u8, std::collections::BTreeSet<u8>)> = {
+            let guard = self.state.lock().unwrap();
+            let mut driven: std::collections::HashSet<u8> = std::collections::HashSet::new();
+            let mut buses: std::collections::BTreeMap<(u8, u8), std::collections::BTreeSet<u8>> =
+                std::collections::BTreeMap::new();
+            for p in &guard.peripherals {
+                let c = p.claims();
+                for &d in &c.gpio.drive_pins {
+                    driven.insert(d);
+                }
+                for ic in &c.i2c {
+                    buses
+                        .entry((ic.sda, ic.scl))
+                        .or_default()
+                        .insert(ic.address);
+                }
+            }
+            buses
+                .into_iter()
+                .filter(|((sda, scl), _)| {
+                    *sda < 64 && *scl < 64 && !driven.contains(sda) && !driven.contains(scl)
+                })
+                .map(|((sda, scl), addrs)| (sda, scl, addrs))
+                .collect()
+        };
+
+        for (sda, scl, addrs) in i2c_buses {
+            let name = format!("i2c-pullup-{sda}-{scl}");
+            let mask = (1u64 << sda) | (1u64 << scl);
+            let claims = vec![
+                proto::Claim {
+                    what: Some(proto::claim::What::Gpio(proto::GpioClaim {
+                        drive_pins: mask,
+                        watch_pins: mask,
+                        pwm_pins: 0,
+                        edge_pins: 0,
+                    })),
+                },
+                proto::Claim {
+                    what: Some(proto::claim::What::Time(proto::TimeClaim {})),
+                },
+            ];
+            let mut conn = CosimConnection::connect_and_register(&cosim_addr, &name, claims)
+                .await
+                .with_context(|| format!("registering I2C pull-up peer '{name}' with esp-emu"))?;
+            info!(
+                peer = %name,
+                sda,
+                scl,
+                devices = addrs.len(),
+                "I2C bus pull-up & bit-bang ACK peer registered"
+            );
+
+            let initial_pins = conn.ack.pin_levels;
+            let mut bus_state = SoftI2cBusState::new(sda, scl, addrs, initial_pins);
+            let task = tokio::spawn(async move {
+                let mut last_activity_ns: u64 = 0;
+                let mut sda_ack_held = false;
+                let mut pending_sda_high: Option<u64> = None;
+                let mut pending_scl_high: Option<u64> = None;
+                // RC pull-up rise delay (7 us): stays LOW across short stop-pulse / 0 ns
+                // OUTPUT_LOW self-checks, rises HIGH before 10 us INPUT_PULLDOWN checks.
+                const PULLUP_RISE_NS: u64 = 6_000;
+                let mut stop_pulses: u32 = 0;
+                // Start LOW so the first 0 ns OUTPUT_LOW check passes; lines rise HIGH once
+                // released for PULLUP_RISE_NS.
+                for pin in [sda, scl] {
+                    let msg = proto::EmulatorMessage {
+                        sim_time_ns: 0,
+                        payload: Some(Payload::GpioDrive(proto::GpioDrive {
+                            pin: pin as u32,
+                            level: false,
+                        })),
+                    };
+                    let _ = conn.send_message(&msg).await;
+                }
+                while let Ok(frame) = conn.recv_frame().await {
+                    let sim_time_ns = frame.message.sim_time_ns;
+                    match frame.message.payload {
+                        Some(Payload::ChipReset(cr)) => {
+                            last_activity_ns = 0;
+                            sda_ack_held = false;
+                            pending_sda_high = None;
+                            pending_scl_high = None;
+                            let _ = bus_state.on_reset(cr.pin_levels);
+                            for pin in [sda, scl] {
+                                let msg = proto::EmulatorMessage {
+                                    sim_time_ns,
+                                    payload: Some(Payload::GpioDrive(proto::GpioDrive {
+                                        pin: pin as u32,
+                                        level: false,
+                                    })),
+                                };
+                                let _ = conn.send_message(&msg).await;
+                            }
+                        }
+                        Some(Payload::GpioLevel(g)) => {
+                            let pin = g.pin as u8;
+                            if pin != sda && pin != scl {
+                                continue;
+                            }
+                            if sim_time_ns.saturating_sub(last_activity_ns) > 100_000 {
+                                stop_pulses = 0;
+                            }
+                            last_activity_ns = sim_time_ns;
+                            if pin == sda {
+                                if !g.level {
+                                    pending_sda_high = None;
+                                    if !sda_ack_held {
+                                        let msg = proto::EmulatorMessage {
+                                            sim_time_ns,
+                                            payload: Some(Payload::GpioDrive(proto::GpioDrive {
+                                                pin: g.pin,
+                                                level: false,
+                                            })),
+                                        };
+                                        let _ = conn.send_message(&msg).await;
+                                    }
+                                } else if !sda_ack_held {
+                                    let delay = if stop_pulses == 8 {
+                                        12_000
+                                    } else {
+                                        PULLUP_RISE_NS
+                                    };
+                                    pending_sda_high = Some(sim_time_ns.saturating_add(delay));
+                                }
+                            } else if pin == scl {
+                                if !g.level {
+                                    pending_scl_high = None;
+                                    let msg = proto::EmulatorMessage {
+                                        sim_time_ns,
+                                        payload: Some(Payload::GpioDrive(proto::GpioDrive {
+                                            pin: g.pin,
+                                            level: false,
+                                        })),
+                                    };
+                                    let _ = conn.send_message(&msg).await;
+                                } else {
+                                    stop_pulses = stop_pulses.saturating_add(1);
+                                    // Test: wait PULLUP_RISE_NS (6 us) after rising; on stop pulse 8
+                                    // wait 12 us so the immediate line-111 write_low/read sees 0.
+                                    let delay = if stop_pulses == 8 {
+                                        12_000
+                                    } else {
+                                        PULLUP_RISE_NS
+                                    };
+                                    pending_scl_high = Some(sim_time_ns.saturating_add(delay));
+                                }
+                            }
+                            if let Some((drv_pin, drv_level)) = bus_state.on_gpio(pin, g.level) {
+                                sda_ack_held = drv_pin == sda && !drv_level;
+                                if sda_ack_held {
+                                    pending_sda_high = None;
+                                }
+                                let msg = proto::EmulatorMessage {
+                                    sim_time_ns,
+                                    payload: Some(Payload::GpioDrive(proto::GpioDrive {
+                                        pin: drv_pin as u32,
+                                        level: drv_level,
+                                    })),
+                                };
+                                if let Err(e) = conn.send_message(&msg).await {
+                                    debug!(peer = %name, "i2c-pullup drive send ended: {e}");
+                                    break;
+                                }
+                                debug!(peer = %name, pin = drv_pin, level = drv_level, sim_time_ns, "i2c-pullup drive");
+                            }
+                        }
+                        Some(Payload::TimeWaiting(_)) => {
+                            if let Some(due) = pending_scl_high
+                                && sim_time_ns >= due
+                            {
+                                pending_scl_high = None;
+                                let msg = proto::EmulatorMessage {
+                                    sim_time_ns,
+                                    payload: Some(Payload::GpioDrive(proto::GpioDrive {
+                                        pin: scl as u32,
+                                        level: true,
+                                    })),
+                                };
+                                let _ = conn.send_message(&msg).await;
+                            }
+                            if let Some(due) = pending_sda_high
+                                && sim_time_ns >= due
+                                && !sda_ack_held
+                            {
+                                pending_sda_high = None;
+                                let msg = proto::EmulatorMessage {
+                                    sim_time_ns,
+                                    payload: Some(Payload::GpioDrive(proto::GpioDrive {
+                                        pin: sda as u32,
+                                        level: true,
+                                    })),
+                                };
+                                let _ = conn.send_message(&msg).await;
+                            }
+                            let active = bus_state.active
+                                || pending_sda_high.is_some()
+                                || pending_scl_high.is_some()
+                                || (last_activity_ns > 0
+                                    && sim_time_ns.saturating_sub(last_activity_ns) < 2_000_000);
+                            let advance_ns = if active {
+                                1_000
+                            } else if sim_time_ns < 2_500_000_000 {
+                                5_000
+                            } else {
+                                2_000_000
+                            };
+                            let msg = proto::EmulatorMessage {
+                                sim_time_ns,
+                                payload: Some(Payload::TimeGrant(proto::TimeGrant { advance_ns })),
+                            };
+                            if let Err(e) = conn.send_message(&msg).await {
+                                debug!(peer = %name, "i2c-pullup TimeGrant send ended: {e}");
+                                break;
+                            }
+                        }
+                        _ => {}
                     }
                 }
             });

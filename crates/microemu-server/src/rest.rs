@@ -22,9 +22,9 @@ use std::sync::Arc;
 
 const WORKBENCH_HTML: &str = include_str!("../static/workbench.html");
 const ESP_FLASHER_JS: &str = include_str!("../static/esp_flasher.js");
-const MAX_UPLOAD_BYTES: usize = 128 * 1024 * 1024;
-/// JSON envelope limit large enough for a 128 MiB ELF encoded as base64 plus logs.
-const MAX_CRASH_JSON_BYTES: usize = MAX_UPLOAD_BYTES * 4 / 3 + 1024 * 1024;
+const MAX_CRASH_ELF_BYTES: usize = 256 * 1024 * 1024;
+/// JSON envelope limit large enough for a 256 MiB unstripped debug ELF encoded as base64 plus logs.
+const MAX_CRASH_JSON_BYTES: usize = MAX_CRASH_ELF_BYTES * 4 / 3 + 1024 * 1024;
 
 /// Build the stateless Axum sub-router for the embedded Web UI workbench,
 /// board discovery/validation, standalone crash analysis, and the
@@ -230,12 +230,12 @@ async fn api_crash_analyze(
                 );
             }
         };
-        if elf_bytes.len() > MAX_UPLOAD_BYTES {
+        if elf_bytes.len() > MAX_CRASH_ELF_BYTES {
             return json_error(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 format!(
                     "decoded elf_base64 exceeds maximum size of {} bytes",
-                    MAX_UPLOAD_BYTES
+                    MAX_CRASH_ELF_BYTES
                 ),
             );
         }

@@ -25,6 +25,7 @@ pub struct Gslx680 {
     fw_writes: u32,
     running: bool,
     startup_ready_ns: u64,
+    scan_counter: u32,
     f0_latch: u8,
     contacts: [TouchContact; 5],
 }
@@ -55,6 +56,7 @@ impl Gslx680 {
             fw_writes: 0,
             running: true,
             startup_ready_ns: 0,
+            scan_counter: 0,
             f0_latch: 0,
             contacts: [TouchContact::default(); 5],
         }
@@ -132,6 +134,7 @@ impl Peripheral for Gslx680 {
         self.contacts = [TouchContact::default(); 5];
         self.fw_writes = 0;
         self.running = true;
+        self.scan_counter = 0;
         self.set_int(false, sim_time_ns, actions);
     }
 
@@ -174,6 +177,8 @@ impl Peripheral for Gslx680 {
                     if self.running {
                         // Real GSLX680 DSP boots uploaded firmware in ~20 ms before 0xB0 == 0x5A5A5A5A
                         self.startup_ready_ns = req.sim_time_ns.saturating_add(20_000_000);
+                    } else {
+                        self.scan_counter = 0;
                     }
                 }
                 0x00..=0x7F if !payload.is_empty() => {
@@ -200,6 +205,17 @@ impl Peripheral for Gslx680 {
                     0x00
                 };
                 out.fill(val);
+            }
+            0xB4 => {
+                // Silead GSLX680 DSP scan counter (32-bit LE): advances once DSP is running
+                if self.running && req.sim_time_ns >= self.startup_ready_ns {
+                    let elapsed_ticks = ((req.sim_time_ns - self.startup_ready_ns) / 10_000_000)
+                        .saturating_add(1) as u32;
+                    self.scan_counter = self.scan_counter.saturating_add(1).max(elapsed_ticks);
+                }
+                let bytes = self.scan_counter.to_le_bytes();
+                let n = out.len().min(bytes.len());
+                out[..n].copy_from_slice(&bytes[..n]);
             }
             0x80 => {
                 let frame = self.build_touch_frame();

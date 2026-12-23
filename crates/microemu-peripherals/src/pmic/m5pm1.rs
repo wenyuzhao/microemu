@@ -84,13 +84,15 @@ impl M5pm1 {
 
     fn sync_voltage_regs(&mut self) {
         self.regs[0x04] = if self.vbus_present { 0x02 } else { 0x01 };
-        self.regs[0x22] = (self.battery_mv & 0xFF) as u8;
-        self.regs[0x23] = ((self.battery_mv >> 8) & 0x0F) as u8;
+        let vbat_b = self.battery_mv.to_le_bytes();
+        self.regs[0x22] = vbat_b[0];
+        self.regs[0x23] = vbat_b[1];
         let vin = if self.vbus_present { 5000u16 } else { 0u16 };
-        self.regs[0x24] = (vin & 0xFF) as u8;
-        self.regs[0x25] = ((vin >> 8) & 0x0F) as u8;
-        self.regs[0x26] = (vin & 0xFF) as u8;
-        self.regs[0x27] = ((vin >> 8) & 0x0F) as u8;
+        let vin_b = vin.to_le_bytes();
+        self.regs[0x24] = vin_b[0];
+        self.regs[0x25] = vin_b[1];
+        self.regs[0x26] = vin_b[0];
+        self.regs[0x27] = vin_b[1];
         // Reflect input state: output pins read back their out latch, inputs read virtual_in_mask
         let mode = self.regs[0x10] & 0x1F;
         let out = self.regs[0x11] & 0x1F;

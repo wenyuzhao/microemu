@@ -40,8 +40,8 @@ data_out = 13
 data_in = 14
 
 [buses.uart.servos]
-tx = 7
-rx = 6
+tx = 6
+rx = 7
 baud = 1000000
 
 [[storage]]
