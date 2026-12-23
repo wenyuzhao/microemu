@@ -21,7 +21,7 @@ use tracing::{info, warn};
 pub struct McpServerConfig {
     /// Directory containing declarative `.toml` board configuration files.
     pub boards_dir: PathBuf,
-    /// Path to `esp-emu` binary (auto-falls back to `~/.local/bin/esp-emu` if `"esp-emu"`).
+    /// Path to `esp-emu` binary (uses the bundled `esp-emu` when set to `"esp-emu"` or empty).
     pub esp_emu_bin: PathBuf,
     /// Optional default bind address for spawning the Web UI alongside MCP sessions.
     /// `None`, `""`, or `"none"` disables automatic Web UI spawning unless requested per session.
@@ -407,21 +407,17 @@ impl SessionManager {
         Ok(out)
     }
 
-    /// Resolve the `esp-emu` executable path with `~/.local/bin/esp-emu` fallback.
+    /// Resolve the `esp-emu` executable path, delegating to the bundled binary when no custom override is provided.
     pub fn resolve_esp_emu_bin(&self, explicit: Option<&Path>) -> PathBuf {
-        let path = explicit.unwrap_or(&self.config.esp_emu_bin);
-        if path.exists() {
-            return path.to_path_buf();
-        }
-        if path == Path::new("esp-emu")
-            && let Ok(home) = std::env::var("HOME")
-        {
-            let candidate = PathBuf::from(home).join(".local/bin/esp-emu");
-            if candidate.exists() {
-                return candidate;
-            }
-        }
-        path.to_path_buf()
+        let candidate = explicit.unwrap_or(&self.config.esp_emu_bin);
+        microemu_cosim::resolve_esp_emu_bin(Some(candidate)).unwrap_or_else(|e| {
+            tracing::warn!(
+                error = %e,
+                fallback = %self.config.esp_emu_bin.display(),
+                "failed to resolve bundled esp-emu binary; falling back to configured path"
+            );
+            self.config.esp_emu_bin.clone()
+        })
     }
 
     /// Resolve a board by `.toml` file path or board ID, returning both the parsed config and its file path.

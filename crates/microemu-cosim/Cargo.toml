@@ -10,8 +10,10 @@ thiserror.workspace = true
 prost.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+flate2.workspace = true
 microemu-core.workspace = true
 
 [build-dependencies]
+flate2.workspace = true
 prost-build.workspace = true
 protox.workspace = true

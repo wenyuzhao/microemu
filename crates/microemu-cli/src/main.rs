@@ -69,9 +69,9 @@ enum Commands {
         /// Optional raw SD card image file.
         #[arg(long)]
         sd: Option<PathBuf>,
-        /// Path to the `esp-emu` binary.
-        #[arg(long, default_value = "esp-emu")]
-        esp_emu: PathBuf,
+        /// Optional path to override the bundled esp-emu binary.
+        #[arg(long)]
+        esp_emu: Option<PathBuf>,
         /// TCP address for `esp-emu --cosim-tcp`.
         #[arg(long, default_value = "127.0.0.1:5590")]
         cosim_tcp: String,
@@ -108,9 +108,9 @@ enum Commands {
         /// HTTP bind address for Web UI (`/`), REST API (`/api`), and HTTP MCP (`/mcp`).
         #[arg(long, default_value = "127.0.0.1:8090")]
         bind: String,
-        /// Default path to the `esp-emu` binary.
-        #[arg(long, default_value = "esp-emu")]
-        esp_emu: PathBuf,
+        /// Optional path to override the bundled esp-emu binary.
+        #[arg(long)]
+        esp_emu: Option<PathBuf>,
         /// Default per-session standalone Web UI bind address (`none` to disable).
         #[arg(long, default_value = "none")]
         ui: String,
@@ -123,9 +123,9 @@ enum Commands {
         /// HTTP bind address when `--transport http` is selected.
         #[arg(long, default_value = "127.0.0.1:8090")]
         bind: String,
-        /// Default path to the `esp-emu` binary.
-        #[arg(long, default_value = "esp-emu")]
-        esp_emu: PathBuf,
+        /// Optional path to override the bundled esp-emu binary.
+        #[arg(long)]
+        esp_emu: Option<PathBuf>,
         /// Default per-session standalone Web UI bind address (`none` to disable).
         #[arg(long, default_value = "none")]
         ui: String,
@@ -157,21 +157,6 @@ fn resolve_board(boards_dir: &Path, spec: &str) -> Result<BoardConfig> {
         spec,
         boards_dir.display()
     ))
-}
-
-fn resolve_esp_emu_bin(explicit: &Path) -> PathBuf {
-    if explicit.exists() {
-        return explicit.to_path_buf();
-    }
-    if explicit == Path::new("esp-emu")
-        && let Ok(home) = std::env::var("HOME")
-    {
-        let candidate = PathBuf::from(home).join(".local/bin/esp-emu");
-        if candidate.exists() {
-            return candidate;
-        }
-    }
-    explicit.to_path_buf()
 }
 
 fn init_tracing(stderr_only: bool) {
@@ -308,7 +293,7 @@ async fn main() -> Result<()> {
             extra_args,
         } => {
             let cfg = resolve_board(&boards_dir, &board)?;
-            let esp_emu_bin = resolve_esp_emu_bin(&esp_emu);
+            let esp_emu_bin = microemu_cosim::resolve_esp_emu_bin(esp_emu.as_deref())?;
             let opts = MachineLaunchOptions {
                 esp_emu_bin,
                 firmware,
@@ -372,7 +357,7 @@ async fn main() -> Result<()> {
 
             let server = Arc::new(McpServer::new(McpServerConfig {
                 boards_dir,
-                esp_emu_bin: resolve_esp_emu_bin(&esp_emu),
+                esp_emu_bin: microemu_cosim::resolve_esp_emu_bin(esp_emu.as_deref())?,
                 default_ui_addr,
                 temp_dir: None,
                 allow_uploads: true,
@@ -410,7 +395,7 @@ async fn main() -> Result<()> {
 
             let server = Arc::new(McpServer::new(McpServerConfig {
                 boards_dir,
-                esp_emu_bin: resolve_esp_emu_bin(&esp_emu),
+                esp_emu_bin: microemu_cosim::resolve_esp_emu_bin(esp_emu.as_deref())?,
                 default_ui_addr,
                 temp_dir: None,
                 allow_uploads: matches!(transport, McpTransport::Http),

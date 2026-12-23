@@ -2,21 +2,11 @@ use microemu_config::discover_boards;
 use microemu_core::CpuBackendRegistry;
 use microemu_cosim::{ControlClient, CosimConnection, build_claims};
 use microemu_peripherals::build_peripheral;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::process::Command;
-
-fn find_esp_emu() -> Option<PathBuf> {
-    if let Ok(home) = std::env::var("HOME") {
-        let p = PathBuf::from(home).join(".local/bin/esp-emu");
-        if p.exists() {
-            return Some(p);
-        }
-    }
-    None
-}
 
 /// Live end-to-end integration test against the real `espressif/esp-emulator` binary!
 /// Spawns `esp-emu --chip esp32s3 --strap-mode 0x02` (boots the real ESP32-S3 mask ROM),
@@ -24,9 +14,19 @@ fn find_esp_emu() -> Option<PathBuf> {
 /// `--cosim-tcp` to prove 100% protocol compatibility and zero hardware claim conflicts.
 #[tokio::test]
 async fn live_esp_emu_registers_all_six_boards_cleanly() {
-    let Some(esp_emu) = find_esp_emu() else {
-        eprintln!("skipping live_esp_emu test: ~/.local/bin/esp-emu not installed");
-        return;
+    let esp_emu = match microemu_cosim::resolve_esp_emu_bin(None) {
+        Ok(p) if p.exists() => p,
+        Ok(p) => {
+            eprintln!(
+                "skipping live_esp_emu test: esp-emu binary not available at {}",
+                p.display()
+            );
+            return;
+        }
+        Err(e) => {
+            eprintln!("skipping live_esp_emu test: {e}");
+            return;
+        }
     };
 
     let cpus = CpuBackendRegistry::with_builtins();

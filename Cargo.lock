@@ -813,6 +813,7 @@ name = "microemu-cosim"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "flate2",
  "microemu-core",
  "prost",
  "prost-build",
@@ -862,6 +863,7 @@ dependencies = [
  "base64",
  "microemu-config",
  "microemu-core",
+ "microemu-cosim",
  "microemu-machine",
  "microemu-ui",
  "serde",
